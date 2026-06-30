@@ -47,6 +47,11 @@ type InterfaceStatus struct {
 	Phase InterfacePhase `json:"phase"`
 	// +optional
 	Message string `json:"message"`
+	// ObservedGeneration is the .metadata.generation this interface was last
+	// reconciled against. Connections gate on this to avoid resolving against a
+	// stale interface generation when both objects change concurrently.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true

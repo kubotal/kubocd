@@ -7,8 +7,11 @@ import (
 	"kubocd/internal/connections"
 	"kubocd/internal/global"
 	"reflect"
+	"time"
 
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,6 +80,7 @@ func (r *ConnectionReconciler) reconcile2(ctx context.Context, req ctrl.Request,
 		return ctrl.Result{}, err // we reschedule, to avoid an 'object has been modified' on next status update
 	}
 	var finalError error = nil
+	result := ctrl.Result{}
 	previous := connection.DeepCopy()
 	if connection.Spec.Disabled {
 		r.ConnectionStore.UnregisterConnection(req.NamespacedName)
@@ -85,6 +89,18 @@ func (r *ConnectionReconciler) reconcile2(ctx context.Context, req ctrl.Request,
 		}
 		connection.Status.Phase = kv1alpha1.ConnectionPhaseDisabled
 		connection.Status.Message = ""
+		connection.Status.InterfaceGeneration = 0
+		finalError = nil
+	} else if iface, pending, ready := r.checkInterface(ctx, connection, logger); !ready {
+		// The referenced interface is missing or has not yet reconciled its
+		// latest spec. Don't resolve against a stale/absent interface: park as
+		// PENDING and requeue. The Watch on Interface re-triggers us when its
+		// status changes; the RequeueAfter is just a backstop.
+		r.ConnectionStore.UnregisterConnection(req.NamespacedName)
+		connection.Status.Phase = kv1alpha1.ConnectionPhasePending
+		connection.Status.Message = pending
+		connection.Status.InterfaceGeneration = 0
+		result = ctrl.Result{RequeueAfter: time.Second * 2}
 		finalError = nil
 	} else {
 		err = r.ConnectionStore.RegisterConnection(connection)
@@ -93,6 +109,7 @@ func (r *ConnectionReconciler) reconcile2(ctx context.Context, req ctrl.Request,
 			r.Event(connection, "Warning", "Registration", err.Error())
 			connection.Status.Phase = kv1alpha1.ConnectionPhaseError
 			connection.Status.Message = err.Error()
+			connection.Status.InterfaceGeneration = 0
 			finalError = err
 		} else {
 			if previous.Status.Phase != kv1alpha1.ConnectionPhaseReady {
@@ -100,16 +117,41 @@ func (r *ConnectionReconciler) reconcile2(ctx context.Context, req ctrl.Request,
 			}
 			connection.Status.Phase = kv1alpha1.ConnectionPhaseReady
 			connection.Status.Message = ""
+			connection.Status.InterfaceGeneration = iface.Generation
 			finalError = nil
 		}
 	}
 	if reflect.DeepEqual(previous.Status, connection.Status) {
 		// Status unmodified. End of works (Using Patch does not prevent an unnecessary round trip)
-		return ctrl.Result{}, finalError
+		return result, finalError
 	}
 	err = r.Status().Patch(ctx, connection, client.MergeFrom(previous))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, finalError
+	return result, finalError
+}
+
+// checkInterface fetches the interface referenced by the connection and reports
+// whether it is ready to be resolved against. It is ready only when it exists,
+// has reconciled its latest spec (Status.ObservedGeneration == Generation) and
+// is in the READY phase. When not ready, the returned string explains why (for
+// the connection's status message).
+func (r *ConnectionReconciler) checkInterface(ctx context.Context, connection *kv1alpha1.Connection, logger logr.Logger) (iface *kv1alpha1.Interface, pending string, ready bool) {
+	iface = &kv1alpha1.Interface{}
+	// Interface is cluster-scoped, so no namespace.
+	err := r.Get(ctx, types.NamespacedName{Name: connection.Spec.Interface}, iface)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Sprintf("waiting for interface '%s' to exist", connection.Spec.Interface), false
+		}
+		// Transient error fetching the interface: stay PENDING and let the
+		// backstop requeue retry.
+		logger.V(1).Info("unable to fetch interface", "interface", connection.Spec.Interface, "error", err.Error())
+		return nil, fmt.Sprintf("unable to fetch interface '%s': %v", connection.Spec.Interface, err), false
+	}
+	if iface.Status.ObservedGeneration != iface.Generation || iface.Status.Phase != kv1alpha1.InterfacePhaseReady {
+		return iface, fmt.Sprintf("waiting for interface '%s' to reconcile its latest spec", connection.Spec.Interface), false
+	}
+	return iface, "", true
 }

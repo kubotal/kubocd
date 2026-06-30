@@ -78,6 +78,12 @@ spec:
             type: object
           status:
             properties:
+              interfaceGeneration:
+                description: |-
+                  InterfaceGeneration is the .metadata.generation of the interface this
+                  connection was last resolved against.
+                format: int64
+                type: integer
               message:
                 type: string
               phase:

@@ -90,6 +90,11 @@ func (r *InterfaceReconciler) reconcile2(ctx context.Context, req ctrl.Request, 
 		iface.Status.Phase = kv1alpha1.InterfacePhaseReady
 		iface.Status.Message = ""
 	}
+	// Record the generation we just processed (regardless of ready/error), so
+	// consumers (Connections) can detect when the store holds the latest spec.
+	// RegisterInterface() runs before this status patch, so observing
+	// ObservedGeneration == Generation guarantees the store is up to date.
+	iface.Status.ObservedGeneration = iface.Generation
 	if reflect.DeepEqual(previous.Status, iface.Status) {
 		// Status unmodified. End of works (Using Patch does not prevent an unnecessary round trip)
 		return ctrl.Result{}, nil

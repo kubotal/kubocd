@@ -49,11 +49,16 @@ type ConnectionPhase string
 const ConnectionPhaseReady = ConnectionPhase("READY")
 const ConnectionPhaseError = ConnectionPhase("ERROR")
 const ConnectionPhaseDisabled = ConnectionPhase("DISABLED")
+const ConnectionPhasePending = ConnectionPhase("PENDING")
 
 type ConnectionStatus struct {
 	Phase ConnectionPhase `json:"phase"`
 	// +optional
 	Message string `json:"message,omitempty"`
+	// InterfaceGeneration is the .metadata.generation of the interface this
+	// connection was last resolved against.
+	// +optional
+	InterfaceGeneration int64 `json:"interfaceGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true
