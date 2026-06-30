@@ -23,6 +23,7 @@ import (
 	kubocdv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/cache"
 	"kubocd/internal/configstore"
+	"kubocd/internal/connections"
 	"kubocd/internal/controller"
 	"kubocd/internal/global"
 	"kubocd/internal/k8sapi"
@@ -231,6 +232,25 @@ var controllerCmd = &cobra.Command{
 			os.Exit(1)
 		}
 		roleStore := rolestore.New(theConfigStore, controllerRootLog.WithName("roleStore"))
+
+		connectionStore := connections.NewConnectionStore(controllerRootLog.WithName("connectionStore"))
+
+		// -------------------------------------------------------------------------------------- ConnectionClass controller setup
+		connectionCLassReconciler := &controller.ConnectionClassReconciler{
+			Client:          mgr.GetClient(),
+			EventRecorder:   mgr.GetEventRecorderFor("connectionClass"),
+			Logger:          controllerRootLog.WithName("connectionClassReconciler"),
+			ConnectionStore: connectionStore,
+		}
+
+		err = ctrl.NewControllerManagedBy(mgr).
+			For(&kubocdv1alpha1.ConnectionClass{}).
+			Named("kubocd-connectionclass-controller").
+			Complete(connectionCLassReconciler)
+		if err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "connectionCLass")
+			os.Exit(1)
+		}
 
 		// -------------------------------------------------------------------------------------- Config controller setup
 		configReconciler := &controller.ConfigReconciler{

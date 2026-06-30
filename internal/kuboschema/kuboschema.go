@@ -21,9 +21,11 @@ import (
 	"maps"
 )
 
+// KuboSchema can be of type KuboCD or JSON/openAPI schema. Internally, it is always of type JSON/openAPI.
+// Conversion occurs at package loading.
 type KuboSchema map[string]interface{}
 
-func Kubo2openAPI(schema KuboSchema, additionalProperties bool) (map[string]interface{}, error) {
+func Kubo2openAPI(schema KuboSchema, additionalProperties bool) (KuboSchema, error) {
 	if schema == nil {
 		return nil, nil
 	}

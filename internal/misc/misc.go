@@ -167,3 +167,17 @@ func FlattenNamespacedNames(nsa []kv1alpha1.NamespacedName) string {
 	}
 	return strings.Join(ctxs, ",")
 }
+
+func BoolPtrFalse(p *bool) bool {
+	if p == nil {
+		return false
+	}
+	return *p
+}
+
+func BoolPtrTrue(p *bool) bool {
+	if p == nil {
+		return true
+	}
+	return *p
+}
