@@ -9,28 +9,28 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-type Connection interface {
+type ResolvedConnection interface {
 }
 
-var _ Connection = &connection{}
+var _ ResolvedConnection = &resolvedConnection{}
 
-type connection struct {
+type resolvedConnection struct {
 	priority int
 
 	values map[string]interface{}
 }
 
-func newConnection(c *kv1alpha1.Connection, class *connectionClass) (Connection, error) {
-	ret := &connection{
+func newResolvedConnection(c *kv1alpha1.Connection, class *iface) (ResolvedConnection, error) {
+	ret := &resolvedConnection{
 		priority: c.Spec.Priority,
 	}
 	values := make(map[string]interface{})
-	err := yaml.UnmarshalStrict(c.Spec.Values.Raw, values)
+	err := yaml.UnmarshalStrict(c.Spec.Values.Raw, &values)
 	if err != nil {
 		return nil, fmt.Errorf("unable to parse values: %w", err)
 	}
 	values = misc.MergeMaps(class.defaultValues, values)
-	// Must check against connectionClass schema
+	// Must check against interface schema
 	validate, err := class.valuesSchema.Validate(gojsonschema.NewGoLoader(values))
 	if err != nil {
 		return nil, fmt.Errorf("error on values: %w", err)

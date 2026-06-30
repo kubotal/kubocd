@@ -9,7 +9,7 @@
 - [Resources](#resources)
   - [Connection.kubocd.kubotal.io](#connectionkubocdkubotalio)
   - [ClusterConnection.kubocd.kubotal.io](#clusterconnectionkubocdkubotalio)
-  - [ConnectionClass](#connectionclass)
+  - [Interface](#interface)
   - [output](#output)
   - [input](#input)
   - [Usage](#usage)
@@ -58,7 +58,7 @@ metadata:
   name: <string>
   namespace: <string>
 spec:
-  connectionClass: <string>  # Required
+  interface: <string>  # Required
   priority: <int> # Optionnal
   values: <map[string]interface{}>
   enabled: <bool> # default true
@@ -67,8 +67,8 @@ spec:
 ```
 
 - Une Connection est une resource K8S namespaced.
-- Le type de service fourni est défini par le 'connectionClass'. Toutes les Connections/ClusterConnections d'une classe
-  donnée doivent répondre au même schéma.
+- Le type de service fourni est défini par référence a une 'Interface'. Cette interface défine le schémas des 'values'
+  fournis.
 - Une Connection peut être créée explicitement, ou bien automatiquement, lors du déploiement d'une Instance KuboCD
 
 ### ClusterConnection.kubocd.kubotal.io
@@ -79,7 +79,7 @@ kind: ClusterConnection
 metadata:
   name: <string>
 spec:
-  connectionClass: <string>  # Required
+  interface: <string>  # Required
   priority: <int> # Optionnal
   values: <map[string]interface{}
   enabled: <bool> # default true
@@ -89,21 +89,20 @@ spec:
 
 - Une ClusterConnection est analogue à une Connection, mais elle permet de décrire un service disponible par tous les
   namespaces du cluster.
-- Le type de service fourni est défini par le 'connectionClass'. Toutes les Connections/ClusterConnections d'une classe
-  donnée doivent répondre au même schéma.
+- Le type de service fourni est défini par référence a une 'Interface'. Cette interface défine le schémas des 'values'
+  fournis.
 - Une ClusterConnection peut être définie explicitement, ou bien lors du déploiement d'une Instance KuboCD
-- L'attribut connectionClass est utilisé pour nommer des objets Kubernetes. Il doit donc être conforme RFC 1035
 
-### ConnectionClass
+### Interface
 
-Le ConnectionClass permet de décrire le schéma auquel doit se conformer l'attribut 'values' d'un `output`. A
-ConnectionClass is a cluster resource (non namespaced)
+Le Interface permet de décrire le schéma auquel doit se conformer l'attribut 'values' d'un `output`. An Interface is a
+cluster resource (non namespaced)
 
 ```
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
-  name: <string>  # Le nom k8s est le nom du connection class
+  name: <string>  # Le nom k8s est le nom de l'interface
   namespace: <string>
 spec:
   allowMultiple: <bool> # Optional. If false, error in case of multiple providers on a binding. Default false
@@ -122,7 +121,7 @@ Il permet de définir une ou plusieurs Connections qui seront générées lors d
 ```
 output:
   - name: <string>  # Required
-    connectionClass: <string> # required
+    interface: <string> # required
     displayName: <template_string> # Optional. Default to .name
     namespaces: <template_[]string>  # Optional. Default to [<instance_namespace>]
     priority: <template_int> # Optional. Default 100
@@ -143,29 +142,29 @@ existante.
 
 ```
 input:
-  - connectionClass: <template_string> # required
+  - interface: <template_string> # required
     connectionName: <template_string> # Optional. Explicit connection name. output should not be defined
     connectionOwner: # Optional. connectionName should not be defined
       release: <template_string>   # The name of the instance
       name: <template_string> # The name of the output
     namespaces: <template_[]string>
     type: <template_string> # Connection or ClusterConnection
-    alias: <template_string> # optional. Default to connectionClass
+    alias: <template_string> # optional. Default to interface
 
 ```
 
-### NamespacedConnectionClass
+### NamespacedInterface
 
-NB: Si le besoin s'en fait sentir, il serait possible de définir une alternative namespaced pour les ConnectionClass
-(NamespacedConnectionClass ?)
+NB: Si le besoin s'en fait sentir, il serait possible de définir une alternative namespaced pour les Interface
+(NamespacedInterface ?)
 
 Dans ce cas, elle devra être référencée avec son namespace:
 
 ```
 output:
   - name: <string>  # Required
-    connectionClass:  # Empty or ommited
-    namespacedConnectionClass:
+    interface:  # Empty or ommited
+    namespacedInterface:
       name: <string>
       namepace: <string>  # Default to referering Connection namespace
 ```
@@ -177,7 +176,7 @@ output:
 Lors du déploiement d'une instance, les éléments de la liste 'input' sont insérés dans le data model, à l'emplacement
 `.Input.<alias>.*`
 
-C'est en fait un filtre permettant de sélectionner une ou plusieurs Connections. Seul l'élément 'connectionClass' est
+C'est en fait un filtre permettant de sélectionner une ou plusieurs Connections. Seul l'élément 'interface' est
 obligatoire.
 
 - Une liste de connections est donc retournée, même si dans la plupart des cas, elle se réduira à un seul élément.
@@ -229,7 +228,7 @@ Concernant les connections autonomes, il appartient aux différents administrate
 
 ### Connection validation
 
-L'attribut value d'une Connection ou d'une ClusterConnection est donc validé par un schéma porté par un ConnectionClass.
+L'attribut value d'une Connection ou d'une ClusterConnection est donc validé par un schéma porté par un Interface.
 
 Cette validation intervient :
 
@@ -237,7 +236,7 @@ Cette validation intervient :
 - Dans un webhook pour les connections autonomes
 
 La validation peut être supprimée par l'utilisation du flag 'skipValidation'. Dans ce cas, l'existence même d'une
-resource ConnectionClass n'est pas requise. Le connectionClass devient implicite.
+resource Interface n'est pas requise. Le interface devient implicite.
 
 ### DisplayName
 
@@ -270,7 +269,7 @@ En premier lieu, une ClusterConnection permettant de définir un environment glo
 ```
 ---
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
   name: environment
 spec:
@@ -285,7 +284,7 @@ kind: ClusterConnection
 metadata:
   name: environment
 spec:
-  connectionClass: environement
+  interface: environement
   values:
     domain: mycluster.mycompany.com
 
@@ -308,14 +307,14 @@ output:
 
   - name: ingress
     displayName: Treafik ingress controller
-    connectionClass: ingress
+    interface: ingress
     type: ClusterConnection
     values:
       domain: ingress.{{ .Input.env.domain }}
       className: traefik
 
   - name: gatewayApi
-    connectionClass: gateway-api
+    interface: gateway-api
     displayName: Treafik gateway
     type: ClusterConnection
     values:
@@ -329,17 +328,17 @@ output:
           passthrough: passthrough
 
 input:
-  - class: environement
+  - interface: environement
     alias: env
 
 ```
 
-Les ConnectionClass correspondant
+Les Interface correspondant
 
 ```
 ---
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
   name: ingress
 spec:
@@ -350,7 +349,7 @@ spec:
 
 ---
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
   name: gateway-api
 spec:
@@ -399,7 +398,7 @@ components:
                 pathType: ImplementationSpecific
 
 input:
-  - connectionClass: ingress
+  - interface: ingress
 ```
 
 Et une version utilisant GatewayApi
@@ -434,9 +433,9 @@ components:
       name: {{ .Instance.metadat.name }}-route
     spec:
       parentRefs:
-        - name: {{ .Input.gw.parentRefs.name }}
-          namespace: {{ .Input.gw.parentRefs.namespace }}
-          sectionName: {{ .Input.gw.parentRefs.sectionNames.http }}
+        - name: {{ .Input.gateway-api.parentRefs.name }}
+          namespace: {{ .Input.gateway-api.parentRefs.namespace }}
+          sectionName: {{ .Input.gateway-api.parentRefs.sectionNames.http }}
       hostnames:
         - {{ .Parameters.host }}.{{ .Input.gw.domain }}
       rules:
@@ -450,8 +449,7 @@ components:
               port: 4040
 
 input:
-  - connectionClass: gateway-api
-    alias: gw
+  - interface: gateway-api
 ```
 
 ### Example 2 : Connexion SGBD
@@ -462,7 +460,7 @@ Une application connectée à une DB PostgreSQL.
 
 Les 2 DB et l'application sont déployées dans le même namespace (projet)
 
-Pas de ConnectionClass pour cet exemple
+Pas de Interface pour cet exemple
 
 ```
 ---
@@ -480,7 +478,7 @@ components:
 
 output:
   - name: db
-    connectionClass: database-pg
+    interface: database-pg
     displayName: Database {{ .Parameter.displayName | default .Instance.metadata.name }}
     values:
       host: {{ .Instance.targetNamespace }}-svc
@@ -488,7 +486,7 @@ output:
       dbName: app
       user: app-user
       password: {{ .Parameters.password }}
-      skipValidation: true    # No ConnectionClass. Too lazy !!
+      skipValidation: true    # No Interface. Too lazy !!
 
 ```
 
@@ -514,9 +512,8 @@ components:
       password: {{ .Input.db.password }}
 
 input:
-  - output:
-      instance: {{ .Parameters.database }}
-    connectionClass: database-pg
+  - connectionName: {{ .Parameters.database }}
+    interface: database-pg
     alias: db
 
 ```
@@ -546,7 +543,7 @@ components:
         password: {{ .password }}
     {{- end }}
 input:
-  - connectionClass: database-pg
+  - interface: database-pg
     alias: db
 
 ```
@@ -555,12 +552,12 @@ input:
 
 Configuration de DEX
 
-Ce ConnectionClass permet de définir ce qu'est un connecteur DEX:
+Ce Interface permet de définir ce qu'est un connecteur DEX:
 
 ```
 ---
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
   name: dex-connector
 spec:
@@ -608,7 +605,7 @@ components:
           {{- end }}
 
 input:
-  - connectionClass: dex-connector
+  - interface: dex-connector
     alias: dexConnector
 ```
 
@@ -626,7 +623,7 @@ schema:
 components:
   ......
 output:
-  - connectionClass: dex-connector
+  - interface: dex-connector
     type: ClusterConnection
     values:
       type: ldap
@@ -656,12 +653,12 @@ output:
 ### Example 5 : Backup
 
 Une application de backup S3 est déployée. Les applications qui le souhaitent peuvent lui soumettre leur demande.
-Celle-ci est structurée par un ConnectionClass:
+Celle-ci est structurée par un Interface:
 
 ```
 ---
 apiVersion: kubocd.kubotal.io/v2alpha1
-kind: ConnectionClass
+kind: Interface
 metadata:
   name: backup-s3-request
 spec:
@@ -689,7 +686,7 @@ components:
 
 output:
   - name: backup-request
-    connectionClass: backup-s3
+    interface: backup-s3
     type: ClusterConnection
     values:
       baseURL: https://s3.mycompany.com
@@ -725,7 +722,7 @@ components:
 
 
 input:
-  - connectionClass: backup-s3-request
+  - interface: backup-s3-request
     alias: bcks
 
 ```

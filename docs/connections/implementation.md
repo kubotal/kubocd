@@ -26,10 +26,10 @@ La solution 2 sera donc retenue.
 
 La logique de réconciliation est différente suivant les objects.
 
-Pour ConnectionClass, on a un système de type cache, qui ne met à jour la structure mémoire que si l'object k8s à
-changé. Ceci pour éviter de refaire des opérations couteuses (Compilation de schéme). Ceci est possible car ce type
-d'object ne dépend d'aucun autre.
+Pour Interface, on a un système de type cache, qui ne met à jour la structure mémoire que si l'object k8s à changé. Ceci
+pour éviter de refaire des opérations couteuses (Compilation de schéme). Ceci est possible car ce type d'object ne
+dépend d'aucun autre.
 
 Pour les Connections, la copie mémoire est complétement reconstruite à chaque réconciliation. Ceci est nécéssaire car il
-y a une dépendence à un autre object: Le ConnectionClass Aussi, une réconciliation doit être effectuée pour toute
-modification de la ConnectionClass
+y a une dépendence à un autre object: Le Interface Aussi, une réconciliation doit être effectuée pour toute modification
+de la Interface

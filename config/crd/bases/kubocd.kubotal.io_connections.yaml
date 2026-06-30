@@ -11,10 +11,28 @@ spec:
     kind: Connection
     listKind: ConnectionList
     plural: connections
+    shortNames:
+    - cnx
     singular: connection
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.interface
+      name: Interface
+      type: string
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .spec.priority
+      name: Pri.
+      type: integer
+    - jsonPath: .status.phase
+      name: Status
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         properties:
@@ -37,26 +55,26 @@ spec:
             type: object
           spec:
             properties:
-              connectionClass:
-                description: Define the service type and allow validation of rendered
-                  'values'
-                type: string
               description:
                 description: A human oriented description
                 type: string
-              enabled:
+              disabled:
                 description: |-
                   Allow temporary suspension of this connection
-                  Default: true
+                  Default: false
                 type: boolean
+              interface:
+                description: Define the service type and allow validation of rendered
+                  'values'
+                type: string
               priority:
-                description: 'Default: 100'
+                default: 100
                 type: integer
               values:
-                description: Must comply to the schema defined by connectionClass
+                description: Must comply to the schema defined by interface
                 x-kubernetes-preserve-unknown-fields: true
             required:
-            - connectionClass
+            - interface
             type: object
           status:
             properties:

@@ -10,15 +10,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-//type ConnectionClass interface {
+//type Interface interface {
 //	GetGeneration() int64
 //	GetDefaultValue() map[string]interface{}
 //	GetValuesSchema()  *gojsonschema.Schema
 //}
 //
-//var _ ConnectionClass = &connectionClass{}
+//var _ Interface = &iface{}
 
-type connectionClass struct {
+type iface struct {
 
 	// metadata.generation
 	generation int64
@@ -33,9 +33,9 @@ type connectionClass struct {
 	valuesSchema *gojsonschema.Schema
 }
 
-func newConnectionClass(obj *kv1alpha1.ConnectionClass) (*connectionClass, error) {
+func newIface(obj *kv1alpha1.Interface) (*iface, error) {
 
-	ret := &connectionClass{
+	ret := &iface{
 		allowMultiple: obj.Spec.AllowMultiple,
 		generation:    obj.Generation,
 	}
@@ -65,6 +65,6 @@ func newConnectionClass(obj *kv1alpha1.ConnectionClass) (*connectionClass, error
 	return ret, nil
 }
 
-//func (c *connectionClass) GetGeneration() int64 {
+//func (c *iface) GetGeneration() int64 {
 //	return c.generation
 //}

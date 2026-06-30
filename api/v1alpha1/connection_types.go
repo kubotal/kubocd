@@ -25,23 +25,22 @@ type ConnectionSpec struct {
 
 	// Define the service type and allow validation of rendered 'values'
 	// +kubebuilder:validation:Required
-	ConnectionClass string `json:"connectionClass"`
+	Interface string `json:"interface"`
 
 	// +kubebuilder:validation:Optional
-	// Default: 100
+	// +kubebuilder:default=100
 	Priority int `json:"priority,omitempty"`
 
-	// Must comply to the schema defined by connectionClass
+	// Must comply to the schema defined by interface
 	// +kubebuilder:validation:Optional
 	Values *apiextensionsv1.JSON `json:"values,omitempty"`
 
 	// Allow temporary suspension of this connection
-	// +kubebuilder:validation:Optional
-	// Default: true
-	Enabled *bool `json:"enabled,omitempty"`
+	// Default: false
+	Disabled bool `json:"disabled,omitempty"`
 
 	// A human oriented description
-	// +optional
+	// +kubebuilder:validation:Optional
 	Description string `json:"description,omitempty"`
 }
 
@@ -49,15 +48,22 @@ type ConnectionPhase string
 
 const ConnectionPhaseReady = ConnectionPhase("READY")
 const ConnectionPhaseError = ConnectionPhase("ERROR")
+const ConnectionPhaseDisabled = ConnectionPhase("DISABLED")
 
 type ConnectionStatus struct {
 	Phase ConnectionPhase `json:"phase"`
 	// +optional
-	Message string `json:"message"`
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced,shortName=cnx
+// +kubebuilder:printcolumn:name="Interface",type=string,JSONPath=`.spec.interface`
+// +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
+// +kubebuilder:printcolumn:name="Pri.",type=integer,JSONPath=`.spec.priority`
+// +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`
 
 type Connection struct {
 	metav1.TypeMeta   `json:",inline"`

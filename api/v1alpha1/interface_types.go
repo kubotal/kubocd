@@ -21,7 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-type ConnectionClassSpec struct {
+type InterfaceSpec struct {
 
 	// Allow validation of the 'values' attribute on Release.output[x]
 	// May be a JSON/openAPI schema or the kubocd simplified schema format.
@@ -30,21 +30,21 @@ type ConnectionClassSpec struct {
 
 	// If false, error in case of multiple providers on a binding
 	// +kubebuilder:validation:Optional
-	// Default: false
+	// +kubebuilder:default=false
 	AllowMultiple bool `json:"allowMultiple,omitempty"`
 
 	// A human oriented description
-	// +optional
+	// +kubebuilder:validation:Optional
 	Description string `json:"description,omitempty"`
 }
 
-type ConnectionClassPhase string
+type InterfacePhase string
 
-const ConnectionClassPhaseReady = ConnectionClassPhase("READY")
-const ConnectionClassPhaseError = ConnectionClassPhase("ERROR")
+const InterfacePhaseReady = InterfacePhase("READY")
+const InterfacePhaseError = InterfacePhase("ERROR")
 
-type ConnectionClassStatus struct {
-	Phase ConnectionClassPhase `json:"phase"`
+type InterfaceStatus struct {
+	Phase InterfacePhase `json:"phase"`
 	// +optional
 	Message string `json:"message"`
 }
@@ -52,22 +52,26 @@ type ConnectionClassStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
+// +kubebuilder:printcolumn:name="Mul.",type=boolean,JSONPath=`.spec.allowMultiple`
+// +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
+// +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`
 
-type ConnectionClass struct {
+type Interface struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              ConnectionClassSpec   `json:"spec,omitempty"`
-	Status            ConnectionClassStatus `json:"status,omitempty"`
+	Spec              InterfaceSpec   `json:"spec,omitempty"`
+	Status            InterfaceStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 
-type ConnectionClassList struct {
+type InterfaceList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
-	Items           []ConnectionClass `json:"items"`
+	Items           []Interface `json:"items"`
 }
 
 func init() {
-	SchemeBuilder.Register(&ConnectionClass{}, &ConnectionClassList{})
+	SchemeBuilder.Register(&Interface{}, &InterfaceList{})
 }

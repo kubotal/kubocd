@@ -4,17 +4,30 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.17.1
-  name: connectionclasses.kubocd.kubotal.io
+  name: interfaces.kubocd.kubotal.io
 spec:
   group: kubocd.kubotal.io
   names:
-    kind: ConnectionClass
-    listKind: ConnectionClassList
-    plural: connectionclasses
-    singular: connectionclass
+    kind: Interface
+    listKind: InterfaceList
+    plural: interfaces
+    singular: interface
   scope: Cluster
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.allowMultiple
+      name: Mul.
+      type: boolean
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .status.phase
+      name: Status
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      type: string
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         properties:
@@ -38,9 +51,8 @@ spec:
           spec:
             properties:
               allowMultiple:
-                description: |-
-                  If false, error in case of multiple providers on a binding
-                  Default: false
+                default: false
+                description: If false, error in case of multiple providers on a binding
                 type: boolean
               description:
                 description: A human oriented description
