@@ -53,6 +53,34 @@ type PackageSchema struct {
 
 // ------------------------------------------------
 
+type PackageInputConnection struct {
+	// default to release namespace
+	Namespace KcdTemplateString `json:"namespace,omitempty"`
+	// optional
+	// k8s connection name. Mainly for unmanaged connection. Can't be defined if Release is defiend
+	FullName KcdTemplateString `json:"fullName,omitempty"`
+	// optional
+	// The release managing this connection. Can't be defined if Fullname is defined
+	Release KcdTemplateString `json:"release,omitempty"`
+	// optional
+	// Used if the release manage several connection with the same interface
+	// meaningless if Release is not defined
+	OutputName KcdTemplateString `json:"outputName,omitempty"`
+	// Connection or ClusterConnection. Default to Connection
+	Type KcdTemplateString `json:"type,omitempty"`
+}
+
+type PackageInput struct {
+	// required:true
+	Interface KcdTemplateString `json:"interface"`
+	// optional
+	Connection *PackageInputConnection `json:"connection,omitempty"`
+	// optional
+	Alias KcdTemplateString `json:"alias,omitempty"`
+}
+
+// ------------------------------------------------
+
 type Package struct {
 	// required:true
 	ApiVersion string `json:"apiVersion"` // v1alpha1
@@ -84,6 +112,8 @@ type Package struct {
 	// A template snippet which will be added at the beginning of all templates
 	// Intended to be used to compute some global values
 	TemplateHeader string `json:"templateHeader,omitempty"`
+	// List of inputs referencing connections.
+	Inputs []PackageInput `json:"inputs,omitempty"`
 	// ------------------- Private part
 	templates *packageTemplates
 }

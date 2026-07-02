@@ -143,12 +143,12 @@ existante.
 ```
 input:
   - interface: <template_string> # required
-    connectionName: <template_string> # Optional. Explicit connection name. output should not be defined
-    connectionOwner: # Optional. connectionName should not be defined
-      release: <template_string>   # The name of the instance
-      name: <template_string> # The name of the output
-    namespaces: <template_[]string>
-    type: <template_string> # Connection or ClusterConnection
+    connection:
+      namespace: <template_string> # Default to release namespace
+      fullName: <template_string> # k8s connection name. Mainly for unmanaged connection
+      release: <template_string>   # The release managing this connection.
+      outputName: <template_string> # Used if the release manage several connection with the same interface
+      type: <template_string> # Connection or ClusterConnection
     alias: <template_string> # optional. Default to interface
 
 ```
