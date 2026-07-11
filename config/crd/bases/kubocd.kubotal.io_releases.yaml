@@ -387,6 +387,11 @@ spec:
                 description: HelmReleaseState describe the observed state of child
                   HelmReleases by name
                 type: object
+              missingConnections:
+                description: |-
+                  MissingConnections lists the connections this release is waiting for
+                  (missing or not ready), when phase is WAIT_CONNECTIONS
+                type: string
               missingDependency:
                 type: string
               parameters:
@@ -433,6 +438,7 @@ spec:
                 type: object
             required:
             - dependencies
+            - missingConnections
             - missingDependency
             - phase
             - printProtected

@@ -7,7 +7,17 @@ rules:
 - apiGroups:
   - kubocd.kubotal.io
   resources:
+  - clusterconnections
+  - contracts
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - kubocd.kubotal.io
+  resources:
   - configs
+  - connections
   - contexts
   - releases
   verbs:
@@ -30,6 +40,7 @@ rules:
   - kubocd.kubotal.io
   resources:
   - configs/status
+  - connections/status
   - contexts/status
   - releases/status
   verbs:
