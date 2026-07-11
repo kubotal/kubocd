@@ -2,6 +2,15 @@
 
 Core
 
+- New Connections model, for typed inter-service wiring (see IMPLEMENTATION.md):
+  - New CRDs: `Contract` (cluster), `Connection` (namespaced), `ClusterConnection` (cluster).
+  - New `connectionRef` schema type, usable in package `schema.parameters` and `schema.context`.
+  - New `exposes:` stanza in the package descriptor, rendered in the scope of the producer release.
+  - Releases consuming a missing or not-ready connection are gated in a new `WAIT_CONNECTIONS` phase, and unblocked
+    automatically when the connection becomes available.
+  - Connections and ClusterConnections are validated against their Contract at admission (webhook) and at resolution
+    time.
+
 - Empty entries are pruned from generated values object.
 
   ```
