@@ -162,6 +162,7 @@ const ReleasePhaseWaitOci = ReleasePhase("WAIT_OCI")
 const ReleasePhaseWaitHelmRepo = ReleasePhase("WAIT_REPO")
 const ReleasePhaseWaitHelmReleases = ReleasePhase("WAIT_HREL")
 const ReleasePhaseWaitDependencies = ReleasePhase("WAIT_DEPS")
+const ReleasePhaseWaitConnections = ReleasePhase("WAIT_CONNECTIONS")
 const ReleasePhaseSuspended = ReleasePhase("SUSPENDED")
 
 // HelmReleaseState describe the observed state of a child HelmRelease
@@ -221,6 +222,10 @@ type ReleaseStatus struct {
 	Roles []string `json:"roles"`
 
 	MissingDependency string `json:"missingDependency"`
+
+	// MissingConnections lists the connections this release is waiting for
+	// (missing or not ready), when phase is WAIT_CONNECTIONS
+	MissingConnections string `json:"missingConnections"`
 }
 
 // +kubebuilder:object:root=true

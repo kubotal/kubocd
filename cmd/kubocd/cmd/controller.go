@@ -23,6 +23,7 @@ import (
 	kubocdv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/cache"
 	"kubocd/internal/configstore"
+	"kubocd/internal/connections"
 	"kubocd/internal/controller"
 	"kubocd/internal/global"
 	"kubocd/internal/k8sapi"
@@ -330,6 +331,8 @@ var controllerCmd = &cobra.Command{
 			return requests
 		}
 
+		consumerStore := connections.NewConsumerStore()
+
 		releaseReconciler := &controller.ReleaseReconciler{
 			Client:          mgr.GetClient(),
 			EventRecorder:   mgr.GetEventRecorderFor("release"),
@@ -340,7 +343,12 @@ var controllerCmd = &cobra.Command{
 			PackageCache:    cache.NewCache(time.Second*60, controllerRootLog.WithName("PackageCache")),
 			ConfigStore:     theConfigStore,
 			RoleStore:       roleStore,
+			ConsumerStore:   consumerStore,
 		}
+
+		// A change on a consumed Connection/ClusterConnection (creation, values
+		// update, readiness flip) re-reconciles its consumer releases.
+		findConsumers := controller.EnqueueConsumersOfConnection(consumerStore, controllerRootLog.WithName("connectionWatch"))
 
 		err = ctrl.NewControllerManagedBy(mgr).
 			For(&kubocdv1alpha1.Release{}).
@@ -348,8 +356,11 @@ var controllerCmd = &cobra.Command{
 			Owns(&sourcev1.OCIRepository{}).
 			Owns(&sourcev1.HelmRepository{}).
 			Owns(&fluxv2.HelmRelease{}).
+			Owns(&kubocdv1alpha1.Connection{}).
 			Watches(&kubocdv1alpha1.Context{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromContext)).
 			Watches(&kubocdv1alpha1.Config{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).
+			Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+			Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
 			Complete(releaseReconciler)
 		if err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "Release")

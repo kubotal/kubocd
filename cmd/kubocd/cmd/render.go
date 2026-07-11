@@ -25,6 +25,7 @@ import (
 	"kubocd/cmd/kubocd/cmd/oci"
 	"kubocd/cmd/kubocd/cmd/tgz"
 	"kubocd/internal/configstore"
+	"kubocd/internal/connections"
 	"kubocd/internal/controller"
 	"kubocd/internal/global"
 	"kubocd/internal/k8sapi"
@@ -34,6 +35,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 
 	fluxv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
@@ -275,8 +277,16 @@ var renderCmd = &cobra.Command{
 				return err
 			}
 			cmn.Dump(output, "parameters.yaml", parameters)
+			// ------------------------------------------------------------------- Resolve connections
+			resolution, err := connections.ResolveForRelease(context.Background(), k8sClient, release.Namespace, pkgContainer, kcontext, parameters)
+			if err != nil {
+				return fmt.Errorf("could not resolve connections: %w", err)
+			}
+			if len(resolution.Waiting) > 0 {
+				return fmt.Errorf("connection(s) not available or not ready: %s", strings.Join(resolution.Waiting, ","))
+			}
 			// -------------------------------------------------------------------- Render all values
-			model := controller.BuildModel(kcontext, parameters, release, configStore)
+			model := controller.BuildModel(resolution.Context, resolution.Parameters, release, configStore)
 			cmn.Dump(output, "model.yaml", model)
 			rendered, err := pkgContainer.Package.Render(model)
 			if err != nil {
@@ -287,6 +297,7 @@ var renderCmd = &cobra.Command{
 			dependencies := misc.RemoveDuplicates(append(rendered.Dependencies, release.Spec.Dependencies...))
 			cmn.Dump(output, "roles.yaml", roles)
 			cmn.Dump(output, "dependencies.yaml", dependencies)
+			cmn.Dump(output, "exposes.yaml", rendered.Exposes)
 
 			// -------------------------------------------------------------------------Generate OCI repository
 			ociRepository := &sourcev1.OCIRepository{

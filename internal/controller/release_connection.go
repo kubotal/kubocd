@@ -1,0 +1,223 @@
+/*
+Copyright 2025 Kubotal
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	kv1alpha1 "kubocd/api/v1alpha1"
+	"kubocd/internal/connections"
+	"kubocd/internal/kubopackage"
+	"kubocd/internal/misc"
+	"reflect"
+
+	fluxmeta "github.com/fluxcd/pkg/apis/meta"
+	"github.com/go-logr/logr"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/json"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+)
+
+// ConnectionReleaseLabel is set on Connections created from a package 'exposes'
+// stanza, valued with the producer release name. Used to list them back
+// (pruning, deletion), the ownerReference remaining the source of truth.
+const ConnectionReleaseLabel = "kubocd.kubotal.io/release"
+
+const connectionReadyReason = "ProducerReady"
+const connectionNotReadyReason = "ProducerNotReady"
+
+// handleExposedConnections creates/updates the Connections published by the
+// release ('exposes' stanza of the package, already rendered in the producer
+// scope), prunes the ones no longer exposed, and maintains their Ready
+// condition from the readiness of this (producer) release.
+func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rendered *kubopackage.Rendered, producerReady bool) ReconcileError {
+	desired := make(map[string]*kv1alpha1.Connection, len(rendered.Exposes))
+	for idx := range rendered.Exposes {
+		expose := &rendered.Exposes[idx]
+		connection, err := r.buildExposedConnection(op, expose)
+		if err != nil {
+			return NewReconcileError(fmt.Errorf("exposes '%s': %w", expose.Name, err), false, "ConnectionExpose")
+		}
+		desired[connection.Name] = connection
+	}
+	// ------------------------------------------------ Prune no-longer-exposed Connections
+	existing := &kv1alpha1.ConnectionList{}
+	err := r.List(op.ctx, existing, client.InNamespace(op.release.Namespace), client.MatchingLabels{ConnectionReleaseLabel: op.release.Name})
+	if err != nil {
+		return NewReconcileError(fmt.Errorf("unable to list exposed connections: %w", err), false, "ConnectionExpose")
+	}
+	for idx := range existing.Items {
+		item := &existing.Items[idx]
+		if desired[item.Name] != nil {
+			continue
+		}
+		if !metav1.IsControlledBy(item, op.release) {
+			continue
+		}
+		op.logger.V(0).Info("Deleting no-longer-exposed connection", "connection", item.Name)
+		err = r.Delete(op.ctx, item)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return NewReconcileError(fmt.Errorf("unable to delete connection '%s': %w", item.Name, err), false, "ConnectionExpose")
+		}
+	}
+	// ------------------------------------------------ Create or update desired Connections
+	for _, connection := range desired {
+		reconcileError := r.applyExposedConnection(op, connection, producerReady)
+		if reconcileError != nil {
+			return reconcileError
+		}
+	}
+	return nil
+}
+
+// buildExposedConnection builds the desired Connection for one rendered
+// expose, validating its values against the Contract.
+func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose *kubopackage.RenderedExpose) (*kv1alpha1.Connection, error) {
+	contract := &kv1alpha1.Contract{}
+	err := r.Get(op.ctx, types.NamespacedName{Name: expose.Contract}, contract)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("contract '%s' not found", expose.Contract)
+		}
+		return nil, err
+	}
+	var values *apiextensionsv1.JSON
+	if len(expose.Values) > 0 {
+		raw, err := json.Marshal(expose.Values)
+		if err != nil {
+			return nil, fmt.Errorf("unable to marshal values: %w", err)
+		}
+		values = &apiextensionsv1.JSON{Raw: raw}
+	}
+	err = connections.ValidateAgainstContract(contract, values)
+	if err != nil {
+		return nil, err
+	}
+	connection := &kv1alpha1.Connection{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      expose.ConnectionName(op.release.Name),
+			Namespace: op.release.Namespace,
+			Labels:    map[string]string{ConnectionReleaseLabel: op.release.Name},
+		},
+		Spec: kv1alpha1.ConnectionSpec{
+			Contract: expose.Contract,
+			Values:   values,
+		},
+	}
+	if expose.SecretRef != nil {
+		connection.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: expose.SecretRef.Name}
+	}
+	err = ctrl.SetControllerReference(op.release, connection, r.Scheme())
+	if err != nil {
+		return nil, fmt.Errorf("unable to set owner reference: %w", err)
+	}
+	return connection, nil
+}
+
+// applyExposedConnection creates or updates one Connection, then aligns its
+// Ready condition with the producer readiness.
+func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired *kv1alpha1.Connection, producerReady bool) ReconcileError {
+	current := &kv1alpha1.Connection{}
+	err := r.Get(op.ctx, types.NamespacedName{Namespace: desired.Namespace, Name: desired.Name}, current)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			return NewReconcileError(fmt.Errorf("on connection '%s': %w", desired.Name, err), false, "ConnectionExpose")
+		}
+		op.logger.V(0).Info("Creating exposed connection", "connection", desired.Name)
+		err = r.Create(op.ctx, desired)
+		if err != nil {
+			return NewReconcileError(fmt.Errorf("unable to create connection '%s': %w", desired.Name, err), false, "ConnectionExpose")
+		}
+		r.Event(op.release, "Normal", "ConnectionCreated", fmt.Sprintf("Created Connection %q", desired.Name))
+		current = desired
+	} else {
+		if !metav1.IsControlledBy(current, op.release) {
+			return NewReconcileError(fmt.Errorf("connection '%s' already exists and is not owned by this release", desired.Name), true, "ConnectionExpose")
+		}
+		if !reflect.DeepEqual(current.Spec, desired.Spec) || !reflect.DeepEqual(current.Labels, desired.Labels) {
+			patch := client.MergeFrom(current.DeepCopy())
+			current.Spec = desired.Spec
+			current.Labels = desired.Labels
+			err = r.Patch(op.ctx, current, patch)
+			if err != nil {
+				return NewReconcileError(fmt.Errorf("unable to update connection '%s': %w", desired.Name, err), false, "ConnectionExpose")
+			}
+			op.logger.V(0).Info("Updated exposed connection", "connection", desired.Name)
+		}
+	}
+	// ------------------------------------------------ Maintain the Ready condition
+	condition := metav1.Condition{
+		Type:               kv1alpha1.ConnectionConditionReady,
+		Status:             misc.Ternary(producerReady, metav1.ConditionTrue, metav1.ConditionFalse),
+		Reason:             misc.Ternary(producerReady, connectionReadyReason, connectionNotReadyReason),
+		Message:            fmt.Sprintf("producer release '%s:%s' readiness", op.release.Namespace, op.release.Name),
+		ObservedGeneration: current.Generation,
+	}
+	if meta.SetStatusCondition(&current.Status.Conditions, condition) {
+		err = r.Status().Update(op.ctx, current)
+		if err != nil {
+			return NewReconcileError(fmt.Errorf("unable to update connection '%s' status: %w", desired.Name, err), false, "ConnectionExpose")
+		}
+	}
+	return nil
+}
+
+// deleteExposedConnections removes the Connections owned by this release.
+// Called on release deletion.
+func (r *ReleaseReconciler) deleteExposedConnections(op *releaseOperation) error {
+	existing := &kv1alpha1.ConnectionList{}
+	err := r.List(op.ctx, existing, client.InNamespace(op.release.Namespace), client.MatchingLabels{ConnectionReleaseLabel: op.release.Name})
+	if err != nil {
+		return fmt.Errorf("unable to list exposed connections: %w", err)
+	}
+	for idx := range existing.Items {
+		item := &existing.Items[idx]
+		if !metav1.IsControlledBy(item, op.release) {
+			continue
+		}
+		op.logger.V(0).Info("Deleting exposed connection", "connection", item.Name)
+		err = r.Delete(op.ctx, item)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("unable to delete connection '%s': %w", item.Name, err)
+		}
+	}
+	return nil
+}
+
+// EnqueueConsumersOfConnection returns a watch map function enqueuing the
+// releases consuming the Connection (or ClusterConnection) an event is
+// received for. Used by both the controller command wiring and the tests.
+func EnqueueConsumersOfConnection(store connections.ConsumerStore, logger logr.Logger) func(ctx context.Context, obj client.Object) []reconcile.Request {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		key := connections.Key{Namespace: obj.GetNamespace(), Name: obj.GetName()}
+		consumers := store.GetConsumers(key)
+		requests := make([]reconcile.Request, 0, len(consumers))
+		for _, consumer := range consumers {
+			requests = append(requests, reconcile.Request{NamespacedName: consumer})
+		}
+		if len(requests) > 0 {
+			logger.V(1).Info("connection event triggers consumer reconciliation", "connection", key.String(), "consumers", len(requests))
+		}
+		return requests
+	}
+}

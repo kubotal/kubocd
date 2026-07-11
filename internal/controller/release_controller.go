@@ -21,6 +21,7 @@ import (
 	kv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/cache"
 	"kubocd/internal/configstore"
+	"kubocd/internal/connections"
 	"kubocd/internal/global"
 	"kubocd/internal/kubopackage"
 	"kubocd/internal/misc"
@@ -60,6 +61,7 @@ type ReleaseReconciler struct {
 	PackageCache     cache.Cache
 	ConfigStore      configstore.ConfigStore
 	RoleStore        rolestore.RoleStore
+	ConsumerStore    connections.ConsumerStore
 	statusErrorCount int
 }
 
@@ -123,6 +125,10 @@ func NewReconcileError(err error, fatal bool, eventReason string) ReconcileError
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=releases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=releases/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=releases/finalizers,verbs=update
+// +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=connections,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=connections/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=clusterconnections,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=contracts,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -165,13 +171,21 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	if !release.ObjectMeta.DeletionTimestamp.IsZero() {
 		// Deletion is requested
 		r.RoleStore.UnRegisterRelease(req.NamespacedName)
+		r.ConsumerStore.UnRegister(req.NamespacedName)
 		if !controllerutil.ContainsFinalizer(release, global.FinalizerName) {
 			// No finalizer at all. Nothing to do anymore
 			return ctrl.Result{}, nil
 		}
 		logger.V(0).Info("Deleting release")
 		// Perform deletion cleanup.
-		err := misc.SafeRemove(helmRepositoryFolder)
+		// Owned Connections would be garbage-collected through their ownerReference
+		// anyway, but an explicit deletion is deterministic (and works in envtest,
+		// where the kube garbage collector does not run).
+		err := r.deleteExposedConnections(op)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		err = misc.SafeRemove(helmRepositoryFolder)
 		if err != nil {
 			// Just log, without any other action
 			op.logger.Error(err, "Failed to remove helm repository folder '%s'", helmRepositoryFolder)
@@ -364,8 +378,31 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 			}
 		}
 	}
+	// ------------------------------------------------ Resolve connections (pre-pass, BEFORE any module rendering)
+	// Note: resolution errors are NOT fatal, so they are retried with backoff:
+	// most of them (missing Contract, non-conforming values) can be fixed by
+	// cluster-side changes we have no watch on.
+	resolution, err := connections.ResolveForRelease(op.ctx, r.Client, release.Namespace, op.pckContainer, theContext, parameters)
+	if err != nil {
+		return r.reportError(op, NewReconcileError(fmt.Errorf("error while resolving connections: %w", err), false, "Connections"), forceUpdate)
+	}
+	// Register interest even for missing targets: their creation will trigger a
+	// re-reconciliation of this release.
+	r.ConsumerStore.SetConsumed(req.NamespacedName, resolution.WatchKeys)
+	missingConnections := strings.Join(resolution.Waiting, ",")
+	if missingConnections != op.release.Status.MissingConnections {
+		op.release.Status.MissingConnections = missingConnections
+		forceUpdate = true
+	}
+	if missingConnections != "" {
+		// Gating: the release is on hold until all consumed connections exist and
+		// are ready. No requeue needed: we watch the connections of interest.
+		r.Event(op.release, "Normal", "MissingConnection", fmt.Sprintf("Waiting for connection(s) '%s' to be available and ready", missingConnections))
+		return r.updateStatus(op, kv1alpha1.ReleasePhaseWaitConnections, forceUpdate)
+	}
+
 	// -------------------------------------------------------------------- Render all values
-	model := BuildModel(theContext, parameters, release, r.ConfigStore)
+	model := BuildModel(resolution.Context, resolution.Parameters, release, r.ConfigStore)
 	rendered, err := op.pckContainer.Package.Render(model)
 	if err != nil {
 		return r.reportError(op, NewReconcileError(fmt.Errorf("error on rendering: %w", err), false, "Rendering"), forceUpdate)
@@ -458,6 +495,12 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 			phase = kv1alpha1.ReleasePhaseWaitHelmReleases
 		}
 	}
+	// ------------------------------------------- Publish the connections exposed by this release
+	// Their Ready condition reflects the readiness of this (producer) release.
+	reconcileError = r.handleExposedConnections(op, rendered, phase == kv1alpha1.ReleasePhaseReady)
+	if reconcileError != nil {
+		return r.reportError(op, reconcileError, forceUpdate)
+	}
 	return r.updateStatus(op, phase, forceUpdate)
 }
 
@@ -491,6 +534,34 @@ func HandleParameters(release *kv1alpha1.Release, kcontext map[string]interface{
 	}
 
 	parameters = misc.MergeMaps(pckContainer.DefaultParameters, parameters)
+
+	// A connectionRef parameter may carry a templated default, evaluated against
+	// the Context (i.e "{{ .Context.platform.connections.oidc }}"). Render such
+	// values now. A value rendering to an empty string means 'not set'.
+	for path := range pckContainer.ParameterConnectionRefs {
+		value, ok := misc.GetPath(parameters, path)
+		if !ok {
+			continue
+		}
+		str, ok := value.(string)
+		if !ok || !strings.Contains(str, "{{") {
+			continue
+		}
+		refTmpl, err := tmpl.New("", str, "")
+		if err != nil {
+			return nil, fmt.Errorf("could not parse connectionRef default template for '%s': %w", path, err)
+		}
+		rendered, err := refTmpl.RenderToSingleLine(pModel)
+		if err != nil {
+			return nil, fmt.Errorf("could not render connectionRef default template for '%s': %w", path, err)
+		}
+		if rendered == "" {
+			misc.DeletePath(parameters, path)
+		} else {
+			misc.SetPath(parameters, path, rendered)
+		}
+	}
+
 	err = pckContainer.ValidateParameters(parameters)
 	if err != nil {
 		return nil, fmt.Errorf("could not validate parameters: %w", err)
