@@ -19,31 +19,53 @@ package controller
 import (
 	"context"
 	kubocdv1alpha1 "kubocd/api/v1alpha1"
+	"kubocd/internal/cache"
+	"kubocd/internal/configstore"
+	"kubocd/internal/connections"
+	"kubocd/internal/rolestore"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	fluxv2 "github.com/fluxcd/helm-controller/api/v2"
+	"github.com/fluxcd/pkg/http/fetch"
+	"github.com/fluxcd/pkg/tar"
+	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	// +kubebuilder:scaffold:imports
 )
 
-// These tests use Ginkgo (BDD-style Go testing framework). Refer to
-// http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
+// The suite runs the Release and Context controllers against envtest, with:
+// - the FluxCD CRDs installed (test/crds/flux)
+// - a simulator standing in for source-controller and helm-controller
+//   (see fluxsim_test.go)
+// - an HTTP server serving fake package artifacts (see testpackage_test.go)
 
 var (
-	ctx       context.Context
-	cancel    context.CancelFunc
-	testEnv   *envtest.Environment
-	cfg       *rest.Config
-	k8sClient client.Client
+	ctx           context.Context
+	cancel        context.CancelFunc
+	testEnv       *envtest.Environment
+	cfg           *rest.Config
+	k8sClient     client.Client
+	simulator     *fluxSimulator
+	pkgServer     *httptest.Server
+	artifactDir   string
+	serverRoot    string
+	consumerStore connections.ConsumerStore
 )
 
 func TestControllers(t *testing.T) {
@@ -60,12 +82,19 @@ var _ = BeforeSuite(func() {
 	var err error
 	err = kubocdv1alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
+	err = sourcev1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+	err = fluxv2.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			filepath.Join("..", "..", "test", "crds", "flux"),
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 
@@ -82,11 +111,95 @@ var _ = BeforeSuite(func() {
 	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
+
+	By("serving fake package artifacts")
+	artifactDir, err = os.MkdirTemp("", "kubocd-test-artifacts-")
+	Expect(err).NotTo(HaveOccurred())
+	pkgServer = httptest.NewServer(http.FileServer(http.Dir(artifactDir)))
+
+	serverRoot, err = os.MkdirTemp("", "kubocd-test-serverroot-")
+	Expect(err).NotTo(HaveOccurred())
+
+	By("starting the manager with the Release and Context controllers")
+	k8sManager, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:         scheme.Scheme,
+		Metrics:        metricsserver.Options{BindAddress: "0"},
+		LeaderElection: false,
+	})
+	Expect(err).NotTo(HaveOccurred())
+
+	testLogger := ctrl.Log.WithName("test")
+
+	theConfigStore := configstore.New()
+	err = theConfigStore.Init(ctx, k8sClient, "default")
+	Expect(err).NotTo(HaveOccurred())
+	roleStore := rolestore.New(theConfigStore, testLogger.WithName("roleStore"))
+	consumerStore = connections.NewConsumerStore()
+
+	archiveFetcher := fetch.New(fetch.WithRetries(2), fetch.WithMaxDownloadSize(tar.UnlimitedUntarSize),
+		fetch.WithUntar(tar.WithMaxUntarSize(tar.UnlimitedUntarSize)))
+
+	releaseReconciler := &ReleaseReconciler{
+		Client:          k8sManager.GetClient(),
+		EventRecorder:   k8sManager.GetEventRecorderFor("release"),
+		Logger:          testLogger.WithName("ReleaseReconciler"),
+		Fetcher:         archiveFetcher,
+		ServerRoot:      serverRoot,
+		HelmRepoAdvAddr: "localhost:9090",
+		PackageCache:    cache.NewCache(time.Second*60, testLogger.WithName("PackageCache")),
+		ConfigStore:     theConfigStore,
+		RoleStore:       roleStore,
+		ConsumerStore:   consumerStore,
+	}
+
+	findConsumers := EnqueueConsumersOfConnection(consumerStore, testLogger.WithName("connectionWatch"))
+
+	err = ctrl.NewControllerManagedBy(k8sManager).
+		For(&kubocdv1alpha1.Release{}).
+		Named("kubocd-release").
+		Owns(&sourcev1.OCIRepository{}).
+		Owns(&sourcev1.HelmRepository{}).
+		Owns(&fluxv2.HelmRelease{}).
+		Owns(&kubocdv1alpha1.Connection{}).
+		Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+		Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+		Complete(releaseReconciler)
+	Expect(err).NotTo(HaveOccurred())
+
+	contextReconciler := &ContextReconciler{
+		Client:        k8sManager.GetClient(),
+		EventRecorder: k8sManager.GetEventRecorderFor("context"),
+		Logger:        testLogger.WithName("ContextReconciler"),
+	}
+	err = ctrl.NewControllerManagedBy(k8sManager).
+		For(&kubocdv1alpha1.Context{}).
+		Named("kubocd-context").
+		Complete(contextReconciler)
+	Expect(err).NotTo(HaveOccurred())
+
+	go func() {
+		defer GinkgoRecover()
+		err = k8sManager.Start(ctx)
+		Expect(err).NotTo(HaveOccurred())
+	}()
+
+	By("starting the flux simulator")
+	simulator = newFluxSimulator(k8sClient)
+	simulator.start(ctx)
 })
 
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")
 	cancel()
+	if pkgServer != nil {
+		pkgServer.Close()
+	}
+	if artifactDir != "" {
+		_ = os.RemoveAll(artifactDir)
+	}
+	if serverRoot != "" {
+		_ = os.RemoveAll(serverRoot)
+	}
 	err := testEnv.Stop()
 	Expect(err).NotTo(HaveOccurred())
 })
