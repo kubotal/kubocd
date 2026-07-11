@@ -84,6 +84,10 @@ type Package struct {
 	// A template snippet which will be added at the beginning of all templates
 	// Intended to be used to compute some global values
 	TemplateHeader string `json:"templateHeader,omitempty"`
+	// List of connections published by any release of this package.
+	// The whole stanza is a Go template, rendered IN THE SCOPE OF THE PRODUCER
+	// release. It may also be a templated string rendering to a list.
+	Exposes KcdTemplateExposes `json:"exposes,omitempty"`
 	// ------------------- Private part
 	templates *packageTemplates
 }
@@ -175,6 +179,10 @@ func (pck *Package) Groom(configSore configstore.ConfigStore) error {
 	if err != nil {
 		return fmt.Errorf("could not parse 'dependencies' template: %w", err)
 	}
+	pck.templates.exposes, err = tmpl.NewFromAny("", pck.Exposes, pck.TemplateHeader)
+	if err != nil {
+		return fmt.Errorf("could not parse 'exposes' template: %w", err)
+	}
 	pck.templates.usage = make(map[string]tmpl.Tmpl)
 	for key, usage := range pck.Usage {
 		pck.templates.usage[key], err = tmpl.New("", string(usage), pck.TemplateHeader)
@@ -191,6 +199,7 @@ type packageTemplates struct {
 	roles        tmpl.Tmpl
 	dependencies tmpl.Tmpl
 	description  tmpl.Tmpl
+	exposes      tmpl.Tmpl
 }
 
 // Rendered object is a proxy for a release e of a package.
@@ -203,6 +212,7 @@ type Rendered struct {
 	Dependencies         []string
 	ModuleRenderedByName map[string]*ModuleRendered
 	Description          string
+	Exposes              []RenderedExpose
 }
 
 func (pck *Package) Render(model map[string]interface{}) (*Rendered, error) {
@@ -229,6 +239,10 @@ func (pck *Package) Render(model map[string]interface{}) (*Rendered, error) {
 	r.Description, err = pck.templates.description.RenderToText(model)
 	if err != nil {
 		return nil, fmt.Errorf("could not render 'description' template: %w", err)
+	}
+	r.Exposes, err = renderExposes(pck.templates.exposes, model)
+	if err != nil {
+		return nil, err
 	}
 	for _, module := range pck.Modules {
 		//fmt.Printf("*********************** module.name %s\n", module.Name)

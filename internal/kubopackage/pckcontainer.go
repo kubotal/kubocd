@@ -36,6 +36,10 @@ type PckContainer struct {
 	DefaultContext    map[string]interface{} `json:"defaultContext"`
 	ParameterSchema   *gojsonschema.Schema   `json:"parameterSchema"`
 	ContextSchema     *gojsonschema.Schema   `json:"contextSchema"`
+	// connectionRef declarations found in schema.parameters, by dot-joined path
+	ParameterConnectionRefs map[string]kuboschema.ConnectionRefInfo `json:"parameterConnectionRefs"`
+	// connectionRef declarations found in schema.context, by dot-joined path
+	ContextConnectionRefs map[string]kuboschema.ConnectionRefInfo `json:"contextConnectionRefs"`
 }
 
 var _ cache.Entry = &PckContainer{}
@@ -85,6 +89,14 @@ func (p *PckContainer) SetPackage(pck *Package, status *Status, revision string,
 	} else {
 		p.DefaultParameters = map[string]interface{}{}
 		p.DefaultContext = map[string]interface{}{}
+	}
+	p.ParameterConnectionRefs, err = kuboschema.CollectConnectionRefs(pck.Schema.Parameters)
+	if err != nil {
+		return fmt.Errorf("schema.parameters: %w", err)
+	}
+	p.ContextConnectionRefs, err = kuboschema.CollectConnectionRefs(pck.Schema.Context)
+	if err != nil {
+		return fmt.Errorf("schema.context: %w", err)
 	}
 	return nil
 }
