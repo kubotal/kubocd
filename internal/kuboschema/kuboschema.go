@@ -98,6 +98,8 @@ func handleNode(path string, node2 map[string]interface{}, additionalProperties 
 		}
 	}
 	switch typ {
+	case ConnectionRefType:
+		return handleConnectionRefNode(path, node)
 	case "string", "integer", "number", "boolean":
 		// It is a scalar type. Can use the openAPI directly, except 'required'
 		required, err := handleRequired(node)
@@ -233,6 +235,14 @@ var allowedPropertiesByTypes = map[string]map[string]bool{
 		"enum":        true,
 		"required":    true,
 		"default":     true,
+	},
+	ConnectionRefType: {
+		"type":        true,
+		"title":       true,
+		"description": true,
+		"required":    true,
+		"default":     true,
+		"contract":    true,
 	},
 	"object": {
 		"type":                 true,
