@@ -1,0 +1,9 @@
+apiVersion: kubocd.kubotal.io/v1alpha1
+kind: ClusterConnection
+metadata:
+  name: corporate-oidc
+spec:
+  contract: oidc
+  description: Corporate OIDC identity provider, shared by the whole cluster
+  values:
+    issuerUri: https://login.example.com/realms/corp

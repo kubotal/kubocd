@@ -1,0 +1,14 @@
+apiVersion: kubocd.kubotal.io/v1alpha1
+kind: Connection
+metadata:
+  name: external-postgresql
+  namespace: default
+spec:
+  contract: database-server
+  description: Externally managed PostgreSQL (autonomous connection, no controller)
+  values:
+    engine: postgresql
+    host: pg.infra.example.com
+    port: 5432
+  secretRef:
+    name: external-postgresql-creds

@@ -55,9 +55,9 @@ func databaseContract() *kv1alpha1.Contract {
 	}
 }
 
-func pgConnection(namespace string, conditions []metav1.Condition) *kv1alpha1.Connection {
+func pgConnection(conditions []metav1.Condition) *kv1alpha1.Connection {
 	return &kv1alpha1.Connection{
-		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-postgresql", Namespace: namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "cnpg-postgresql", Namespace: "default"},
 		Spec: kv1alpha1.ConnectionSpec{
 			Contract:  "database-server",
 			Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.local", "port": 5432}`)},
@@ -90,7 +90,7 @@ var dbParamRefs = map[string]kuboschema.ConnectionRefInfo{
 }
 
 func TestResolveParameterRef(t *testing.T) {
-	c := newFakeClient(t, databaseContract(), pgConnection("default", nil))
+	c := newFakeClient(t, databaseContract(), pgConnection(nil))
 	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
@@ -121,7 +121,7 @@ func TestResolveParameterRef(t *testing.T) {
 }
 
 func TestResolveSecretRefPrecedence(t *testing.T) {
-	c := newFakeClient(t, databaseContract(), pgConnection("default", nil))
+	c := newFakeClient(t, databaseContract(), pgConnection(nil))
 	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
@@ -139,7 +139,7 @@ func TestResolveSecretRefPrecedence(t *testing.T) {
 }
 
 func TestResolveByNameString(t *testing.T) {
-	c := newFakeClient(t, databaseContract(), pgConnection("default", nil))
+	c := newFakeClient(t, databaseContract(), pgConnection(nil))
 	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
@@ -207,7 +207,7 @@ func TestResolveNotReadyConnectionGates(t *testing.T) {
 		Reason:             "ProducerNotReady",
 		LastTransitionTime: metav1.Now(),
 	}}
-	c := newFakeClient(t, databaseContract(), pgConnection("default", notReady))
+	c := newFakeClient(t, databaseContract(), pgConnection(notReady))
 	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
@@ -221,7 +221,7 @@ func TestResolveNotReadyConnectionGates(t *testing.T) {
 }
 
 func TestResolveContractMismatch(t *testing.T) {
-	c := newFakeClient(t, databaseContract(), pgConnection("default", nil))
+	c := newFakeClient(t, databaseContract(), pgConnection(nil))
 	refs := map[string]kuboschema.ConnectionRefInfo{
 		"metadataDb": {Path: "metadataDb", Contract: "oidc", Required: true},
 	}
@@ -235,7 +235,7 @@ func TestResolveContractMismatch(t *testing.T) {
 }
 
 func TestResolveUnknownContract(t *testing.T) {
-	c := newFakeClient(t, pgConnection("default", nil)) // no Contract resource
+	c := newFakeClient(t, pgConnection(nil)) // no Contract resource
 	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
@@ -246,7 +246,7 @@ func TestResolveUnknownContract(t *testing.T) {
 }
 
 func TestResolveNonConformingValues(t *testing.T) {
-	badConn := pgConnection("default", nil)
+	badConn := pgConnection(nil)
 	badConn.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql"}`)} // missing host, port
 	c := newFakeClient(t, databaseContract(), badConn)
 	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),

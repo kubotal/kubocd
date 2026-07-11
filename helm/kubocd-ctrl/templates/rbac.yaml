@@ -39,10 +39,24 @@ rules:
       - kubocd.kubotal.io
     resources:
       - configs
+      - contracts
+      - clusterconnections
     verbs:
       - get
       - list
       - watch
+  - apiGroups:
+      - kubocd.kubotal.io
+    resources:
+      - connections
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - delete
+      - patch
+      - update
   - apiGroups:
       - kubocd.kubotal.io
     resources:
@@ -54,6 +68,7 @@ rules:
     resources:
       - releases/status
       - contexts/status
+      - connections/status
     verbs:
       - get
       - patch

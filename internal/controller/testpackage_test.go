@@ -32,10 +32,14 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// testPackageTag is the single tag used by every test package.
+const testPackageTag = "0.1.0"
+
 // registerTestPackage builds a fake package artifact (original.yaml +
 // status.yaml in a tar.gz served over HTTP) and registers it in the flux
-// simulator, so a Release referencing '<repository>:<tag>' becomes deployable.
-func registerTestPackage(repository, tag, packageYAML string) {
+// simulator, so a Release referencing '<repository>:0.1.0' becomes deployable.
+func registerTestPackage(repository, packageYAML string) {
+	tag := testPackageTag
 	// Build status.yaml: a dummy chart reference per module
 	var pck map[string]interface{}
 	err := yaml.Unmarshal([]byte(packageYAML), &pck)

@@ -47,7 +47,7 @@ modules:
 `
 
 	It("should deploy a simple release up to READY, then delete it", func() {
-		registerTestPackage("test.local/packages/simple", "0.1.0", simplePackage)
+		registerTestPackage("test.local/packages/simple", simplePackage)
 
 		release := &kubocdv1alpha1.Release{
 			ObjectMeta: metav1.ObjectMeta{Name: "smoke", Namespace: "default"},

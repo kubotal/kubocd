@@ -2,4 +2,7 @@
 resources:
 - kubocd_v1alpha1_release.yaml
 - kubocd_v1alpha1_setting.yaml
+- kubocd_v1alpha1_contract.yaml
+- kubocd_v1alpha1_connection.yaml
+- kubocd_v1alpha1_clusterconnection.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

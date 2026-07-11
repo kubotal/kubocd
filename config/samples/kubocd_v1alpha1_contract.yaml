@@ -1,0 +1,13 @@
+apiVersion: kubocd.kubotal.io/v1alpha1
+kind: Contract
+metadata:
+  name: database-server
+spec:
+  description: A SQL database server endpoint
+  values:
+    engine: { type: string, required: true }
+    host: { type: string, required: true }
+    port: { type: integer, required: true }
+  secret:
+    username: { type: string, required: true }
+    password: { type: string, required: true }

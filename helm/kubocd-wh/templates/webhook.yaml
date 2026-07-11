@@ -109,4 +109,44 @@ webhooks:
         resources:
           - contexts
     sideEffects: None
+  - admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: {{ include "kubocd.webhook.serviceName" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-kubocd-kubotal-io-v1alpha1-connection
+    failurePolicy: Fail
+    name: vconnection-v1alpha1.kb.io
+    rules:
+      - apiGroups:
+          - kubocd.kubotal.io
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - connections
+    sideEffects: None
+  - admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: {{ include "kubocd.webhook.serviceName" . }}
+        namespace: {{ .Release.Namespace }}
+        path: /validate-kubocd-kubotal-io-v1alpha1-clusterconnection
+    failurePolicy: Fail
+    name: vclusterconnection-v1alpha1.kb.io
+    rules:
+      - apiGroups:
+          - kubocd.kubotal.io
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - clusterconnections
+    sideEffects: None
 

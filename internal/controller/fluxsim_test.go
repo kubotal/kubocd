@@ -31,11 +31,11 @@ import (
 )
 
 // fluxSimulator stands in for source-controller and helm-controller in envtest:
-// - OCIRepositories referencing a registered artifact become Ready, with
-//   status.artifact pointing to the fake package server
-// - HelmRepositories become Ready
-// - HelmReleases become Ready, unless explicitly held (to simulate a producer
-//   release which is not READY yet)
+//   - OCIRepositories referencing a registered artifact become Ready, with
+//     status.artifact pointing to the fake package server
+//   - HelmRepositories become Ready
+//   - HelmReleases become Ready, unless explicitly held (to simulate a producer
+//     release which is not READY yet)
 type fluxSimulator struct {
 	mutex     sync.Mutex
 	client    client.Client
