@@ -30,4 +30,34 @@ resources:
   kind: Context
   path: kubocd/api/kubocd/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: false
+  domain: kubotal.io
+  group: kubocd
+  kind: Contract
+  path: kubocd/api/kubocd/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: kubotal.io
+  group: kubocd
+  kind: Connection
+  path: kubocd/api/kubocd/v1alpha1
+  version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
+- api:
+    crdVersion: v1
+    namespaced: false
+  domain: kubotal.io
+  group: kubocd
+  kind: ClusterConnection
+  path: kubocd/api/kubocd/v1alpha1
+  version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 version: "3"
