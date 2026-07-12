@@ -9,7 +9,10 @@ Core
   - Releases consuming a missing or not-ready connection are gated in a new `WAIT_CONNECTIONS` phase, and unblocked
     automatically when the connection becomes available.
   - Connections and ClusterConnections are validated against their Contract at admission (webhook) and at resolution
-    time.
+    time. Contracts themselves are validated at admission (values and secret schemas).
+  - ClusterConnection `secretRef` carries an explicit `namespace` (required there, forbidden on a namespaced
+    Connection). The resolved `secret.namespace` follows the owner of the secret: consumer namespace for a reference
+    override, Connection namespace otherwise.
 
 - Empty entries are pruned from generated values object.
 

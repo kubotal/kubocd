@@ -179,7 +179,7 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 	if wantContract != "" && tgt.spec.Contract != wantContract {
 		return nil, nil, fmt.Errorf("connection '%s' implements contract '%s' while '%s' is expected", tgt.key.String(), tgt.spec.Contract, wantContract)
 	}
-	if !connectionReady(tgt.conditions) {
+	if !kv1alpha1.ConnectionReady(tgt.conditions) {
 		return nil, []Key{tgt.key}, nil
 	}
 	contract := &kv1alpha1.Contract{}
@@ -198,9 +198,22 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 	if err != nil {
 		return nil, nil, fmt.Errorf("connection '%s': invalid values: %w", tgt.key.String(), err)
 	}
-	secretName := ref.secretOverride
-	if secretName == "" && tgt.spec.SecretRef != nil {
+	// Effective secret and ITS namespace:
+	// - a consumer override lives in the CONSUMER (release) namespace
+	// - a namespaced Connection secret lives in the Connection namespace
+	// - a ClusterConnection secret lives where its secretRef.namespace says
+	secretName := ""
+	secretNamespace := ""
+	if ref.secretOverride != "" {
+		secretName = ref.secretOverride
+		secretNamespace = releaseNamespace
+	} else if tgt.spec.SecretRef != nil {
 		secretName = tgt.spec.SecretRef.Name
+		if tgt.key.Namespace != "" {
+			secretNamespace = tgt.key.Namespace
+		} else {
+			secretNamespace = tgt.spec.SecretRef.Namespace
+		}
 	}
 	object := map[string]interface{}{
 		"name":      tgt.key.Name,
@@ -210,22 +223,10 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 		// Always present, so templates can use .secret.name unconditionally
 		"secret": map[string]interface{}{
 			"name":      secretName,
-			"namespace": tgt.key.Namespace,
+			"namespace": secretNamespace,
 		},
 	}
 	return object, []Key{tgt.key}, nil
-}
-
-func connectionReady(conditions []metav1.Condition) bool {
-	if len(conditions) == 0 {
-		return true
-	}
-	for _, condition := range conditions {
-		if condition.Type == kv1alpha1.ConnectionConditionReady {
-			return condition.Status == metav1.ConditionTrue
-		}
-	}
-	return true
 }
 
 // fetchTarget fetches the referenced Connection. Without an explicit

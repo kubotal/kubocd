@@ -33,9 +33,11 @@ import (
 // SetupConnectionWebhookWithManager registers the webhooks for Connection and
 // ClusterConnection in the manager.
 func SetupConnectionWebhookWithManager(mgr ctrl.Manager) error {
+	// APIReader (no cache): a Contract created milliseconds before its first
+	// Connection must be visible, and admission volume is low.
 	err := ctrl.NewWebhookManagedBy(mgr, &kubocdv1alpha1.Connection{}).
 		WithValidator(&ConnectionCustomValidator{
-			client: mgr.GetClient(),
+			reader: mgr.GetAPIReader(),
 			logger: mgr.GetLogger().WithName("connection-webhook-validator"),
 		}).
 		Complete()
@@ -44,7 +46,7 @@ func SetupConnectionWebhookWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewWebhookManagedBy(mgr, &kubocdv1alpha1.ClusterConnection{}).
 		WithValidator(&ClusterConnectionCustomValidator{
-			client: mgr.GetClient(),
+			reader: mgr.GetAPIReader(),
 			logger: mgr.GetLogger().WithName("clusterconnection-webhook-validator"),
 		}).
 		Complete()
@@ -54,7 +56,22 @@ func SetupConnectionWebhookWithManager(mgr ctrl.Manager) error {
 // its Contract, at admission. This covers autonomous Connections, written by
 // hand: the ones created by the controller from an 'exposes' stanza have
 // already been validated at rendering time (and pass here as well).
-func validateConnectionSpec(ctx context.Context, c client.Client, name string, spec *kubocdv1alpha1.ConnectionSpec) error {
+func validateConnectionSpec(ctx context.Context, c client.Reader, name string, spec *kubocdv1alpha1.ConnectionSpec, clusterScoped bool) error {
+	// spec.values must be a JSON object, even when the Contract carries no
+	// values schema (ValidateAgainstContract would then skip decoding).
+	if _, err := connections.JsonToMap(spec.Values); err != nil {
+		return fmt.Errorf("connection '%s': values must be an object: %w", name, err)
+	}
+	// secretRef.namespace: only a ClusterConnection needs (and may carry) it,
+	// a namespaced Connection secret always lives in the Connection namespace.
+	if spec.SecretRef != nil {
+		if clusterScoped && spec.SecretRef.Namespace == "" {
+			return fmt.Errorf("clusterconnection '%s': secretRef.namespace is required (a cluster-scoped connection has no namespace to resolve the Secret in)", name)
+		}
+		if !clusterScoped && spec.SecretRef.Namespace != "" {
+			return fmt.Errorf("connection '%s': secretRef.namespace is not allowed (the Secret always lives in the Connection namespace)", name)
+		}
+	}
 	contract := &kubocdv1alpha1.Contract{}
 	err := c.Get(ctx, types.NamespacedName{Name: spec.Contract}, contract)
 	if err != nil {
@@ -80,7 +97,7 @@ func validateConnectionSpec(ctx context.Context, c client.Client, name string, s
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ConnectionCustomValidator struct {
-	client client.Client
+	reader client.Reader
 	logger logr.Logger
 }
 
@@ -89,13 +106,13 @@ var _ admission.Validator[*kubocdv1alpha1.Connection] = &ConnectionCustomValidat
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type Connection.
 func (v *ConnectionCustomValidator) ValidateCreate(ctx context.Context, connection *kubocdv1alpha1.Connection) (admission.Warnings, error) {
 	v.logger.Info("Validation for Connection upon creation", "name", connection.GetName())
-	return nil, validateConnectionSpec(ctx, v.client, connection.GetName(), &connection.Spec)
+	return nil, validateConnectionSpec(ctx, v.reader, connection.GetName(), &connection.Spec, false)
 }
 
 // ValidateUpdate implements admission.Validator so a webhook will be registered for the type Connection.
 func (v *ConnectionCustomValidator) ValidateUpdate(ctx context.Context, oldObj, connection *kubocdv1alpha1.Connection) (admission.Warnings, error) {
 	v.logger.Info("Validation for Connection upon update", "name", connection.GetName())
-	return nil, validateConnectionSpec(ctx, v.client, connection.GetName(), &connection.Spec)
+	return nil, validateConnectionSpec(ctx, v.reader, connection.GetName(), &connection.Spec, false)
 }
 
 // ValidateDelete implements admission.Validator so a webhook will be registered for the type Connection.
@@ -111,7 +128,7 @@ func (v *ConnectionCustomValidator) ValidateDelete(ctx context.Context, connecti
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ClusterConnectionCustomValidator struct {
-	client client.Client
+	reader client.Reader
 	logger logr.Logger
 }
 
@@ -120,13 +137,13 @@ var _ admission.Validator[*kubocdv1alpha1.ClusterConnection] = &ClusterConnectio
 // ValidateCreate implements admission.Validator so a webhook will be registered for the type ClusterConnection.
 func (v *ClusterConnectionCustomValidator) ValidateCreate(ctx context.Context, connection *kubocdv1alpha1.ClusterConnection) (admission.Warnings, error) {
 	v.logger.Info("Validation for ClusterConnection upon creation", "name", connection.GetName())
-	return nil, validateConnectionSpec(ctx, v.client, connection.GetName(), &connection.Spec)
+	return nil, validateConnectionSpec(ctx, v.reader, connection.GetName(), &connection.Spec, true)
 }
 
 // ValidateUpdate implements admission.Validator so a webhook will be registered for the type ClusterConnection.
 func (v *ClusterConnectionCustomValidator) ValidateUpdate(ctx context.Context, oldObj, connection *kubocdv1alpha1.ClusterConnection) (admission.Warnings, error) {
 	v.logger.Info("Validation for ClusterConnection upon update", "name", connection.GetName())
-	return nil, validateConnectionSpec(ctx, v.client, connection.GetName(), &connection.Spec)
+	return nil, validateConnectionSpec(ctx, v.reader, connection.GetName(), &connection.Spec, true)
 }
 
 // ValidateDelete implements admission.Validator so a webhook will be registered for the type ClusterConnection.

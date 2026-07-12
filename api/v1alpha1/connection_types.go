@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +27,21 @@ import (
 // of the producer Release. An autonomous Connection (written by hand, no status)
 // is always considered ready.
 const ConnectionConditionReady = "Ready"
+
+// ConnectionSecretRef references the Secret carrying the credentials of a
+// connection.
+type ConnectionSecretRef struct {
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Namespace of the Secret. Only meaningful (and required) on a
+	// ClusterConnection, which has no namespace of its own to resolve the
+	// Secret in. Forbidden on a namespaced Connection, whose Secret always
+	// lives in the Connection namespace (enforced by the admission webhook).
+	// +kubebuilder:validation:Optional
+	Namespace string `json:"namespace,omitempty"`
+}
 
 // ConnectionSpec defines a published access to a service.
 // Values live in the spec: an autonomous (external) Connection is written by hand
@@ -50,9 +64,11 @@ type ConnectionSpec struct {
 	Values *apiextensionsv1.JSON `json:"values,omitempty"`
 
 	// SecretRef references the Secret carrying the credentials for this connection.
-	// The Secret is expected in the same namespace as the Connection.
+	// For a namespaced Connection the Secret lives in the Connection namespace
+	// (secretRef.namespace must be empty). For a ClusterConnection,
+	// secretRef.namespace tells where the Secret lives and is required.
 	// +kubebuilder:validation:Optional
-	SecretRef *fluxmeta.LocalObjectReference `json:"secretRef,omitempty"`
+	SecretRef *ConnectionSecretRef `json:"secretRef,omitempty"`
 }
 
 // ConnectionStatus defines the observed state of Connection.
@@ -64,10 +80,12 @@ type ConnectionStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
-// IsReady returns the effective readiness of a connection, given its status conditions:
-// no conditions at all (autonomous Connection) means ready, otherwise the
-// 'Ready' condition status is used.
-func connectionReady(conditions []metav1.Condition) bool {
+// ConnectionReady returns the effective readiness of a connection, given its
+// status conditions: no conditions at all (autonomous Connection) means ready.
+// Otherwise the 'Ready' condition must be present AND True (conditions present
+// without a Ready condition mean NOT ready). Single source of truth: the
+// resolver and any tooling must use this function.
+func ConnectionReady(conditions []metav1.Condition) bool {
 	if len(conditions) == 0 {
 		return true
 	}
@@ -92,7 +110,7 @@ type Connection struct {
 }
 
 func (in *Connection) IsReady() bool {
-	return connectionReady(in.Status.Conditions)
+	return ConnectionReady(in.Status.Conditions)
 }
 
 // +kubebuilder:object:root=true
@@ -123,7 +141,7 @@ type ClusterConnection struct {
 }
 
 func (in *ClusterConnection) IsReady() bool {
-	return connectionReady(in.Status.Conditions)
+	return ConnectionReady(in.Status.Conditions)
 }
 
 // +kubebuilder:object:root=true

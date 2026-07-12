@@ -40,6 +40,10 @@ type ConnectionRefInfo struct {
 	Contract string
 	// Required is true if the property is required in its enclosing object
 	Required bool
+	// HasDefault is true if the node carries a (templated) default.
+	// Only meaningful for parameter refs: defaults are rejected on
+	// schema.context refs (the name always comes from the Context).
+	HasDefault bool
 }
 
 // handleConnectionRefNode de-sugars a connectionRef node into a JSON Schema
@@ -136,10 +140,22 @@ func collectConnectionRefs(path string, node map[string]interface{}, required bo
 		if !ok || contract == "" {
 			return fmt.Errorf("node '%s': missing 'contract' in %s", path, ConnectionRefMarker)
 		}
+		// Re-check the default rule here: a raw '$schema' descriptor bypasses
+		// the de-sugaring (and could forge the marker), collection is the only
+		// choke point every schema goes through.
+		hasDefault := false
+		if def, ok := node["default"]; ok {
+			defStr, isStr := def.(string)
+			if !isStr || !strings.Contains(defStr, "{{") {
+				return fmt.Errorf("node '%s': 'default' of a %s must be a Go template string, literal references are not allowed", path, ConnectionRefType)
+			}
+			hasDefault = true
+		}
 		refs[path] = ConnectionRefInfo{
-			Path:     path,
-			Contract: contract,
-			Required: required,
+			Path:       path,
+			Contract:   contract,
+			Required:   required,
+			HasDefault: hasDefault,
 		}
 		return nil
 	}

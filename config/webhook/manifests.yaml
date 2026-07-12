@@ -117,6 +117,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-kubocd-kubotal-io-v1alpha1-contract
+  failurePolicy: Fail
+  name: vcontract-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - kubocd.kubotal.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - contracts
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-kubocd-kubotal-io-v1alpha1-release
   failurePolicy: Fail
   name: vrelease-v1alpha1.kb.io

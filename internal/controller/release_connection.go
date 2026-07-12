@@ -25,7 +25,6 @@ import (
 	"kubocd/internal/misc"
 	"reflect"
 
-	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	"github.com/go-logr/logr"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -93,6 +92,12 @@ func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rende
 // buildExposedConnection builds the desired Connection for one rendered
 // expose, validating its values against the Contract.
 func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose *kubopackage.RenderedExpose) (*kv1alpha1.Connection, error) {
+	connectionName := expose.ConnectionName(op.release.Name)
+	if len(connectionName) > 63 {
+		// 63 is the label-value limit (the name is also used as the release
+		// label value); failing here gives a clear error instead of a deep one
+		return nil, fmt.Errorf("resulting connection name '%s' exceeds 63 characters", connectionName)
+	}
 	contract := &kv1alpha1.Contract{}
 	err := r.Get(op.ctx, types.NamespacedName{Name: expose.Contract}, contract)
 	if err != nil {
@@ -115,7 +120,7 @@ func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose 
 	}
 	connection := &kv1alpha1.Connection{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      expose.ConnectionName(op.release.Name),
+			Name:      connectionName,
 			Namespace: op.release.Namespace,
 			Labels:    map[string]string{ConnectionReleaseLabel: op.release.Name},
 		},
@@ -125,7 +130,7 @@ func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose 
 		},
 	}
 	if expose.SecretRef != nil {
-		connection.Spec.SecretRef = &fluxmeta.LocalObjectReference{Name: expose.SecretRef.Name}
+		connection.Spec.SecretRef = &kv1alpha1.ConnectionSecretRef{Name: expose.SecretRef.Name}
 	}
 	err = ctrl.SetControllerReference(op.release, connection, r.Scheme())
 	if err != nil {
@@ -154,10 +159,19 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 		if !metav1.IsControlledBy(current, op.release) {
 			return NewReconcileError(fmt.Errorf("connection '%s' already exists and is not owned by this release", desired.Name), true, "ConnectionExpose")
 		}
-		if !reflect.DeepEqual(current.Spec, desired.Spec) || !reflect.DeepEqual(current.Labels, desired.Labels) {
+		// Merge our labels instead of replacing the whole map: users may add
+		// their own labels on exposed Connections.
+		mergedLabels := map[string]string{}
+		for k, v := range current.Labels {
+			mergedLabels[k] = v
+		}
+		for k, v := range desired.Labels {
+			mergedLabels[k] = v
+		}
+		if !reflect.DeepEqual(current.Spec, desired.Spec) || !reflect.DeepEqual(current.Labels, mergedLabels) {
 			patch := client.MergeFrom(current.DeepCopy())
 			current.Spec = desired.Spec
-			current.Labels = desired.Labels
+			current.Labels = mergedLabels
 			err = r.Patch(op.ctx, current, patch)
 			if err != nil {
 				return NewReconcileError(fmt.Errorf("unable to update connection '%s': %w", desired.Name, err), false, "ConnectionExpose")
@@ -180,6 +194,38 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 		}
 	}
 	return nil
+}
+
+// settleExposedConnectionsNotReady downgrades the Ready condition of the
+// EXISTING Connections owned by this release. Called on any phase degradation,
+// including the early-return paths where the exposes stanza is never rendered
+// (WAIT_OCI, errors...). Best-effort: failures are logged, never propagated
+// (we may already be on an error path).
+func (r *ReleaseReconciler) settleExposedConnectionsNotReady(op *releaseOperation, phase kv1alpha1.ReleasePhase) {
+	existing := &kv1alpha1.ConnectionList{}
+	err := r.List(op.ctx, existing, client.InNamespace(op.release.Namespace), client.MatchingLabels{ConnectionReleaseLabel: op.release.Name})
+	if err != nil {
+		op.logger.Error(err, "unable to list exposed connections for readiness settle")
+		return
+	}
+	for idx := range existing.Items {
+		item := &existing.Items[idx]
+		if !metav1.IsControlledBy(item, op.release) {
+			continue
+		}
+		condition := metav1.Condition{
+			Type:               kv1alpha1.ConnectionConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             connectionNotReadyReason,
+			Message:            fmt.Sprintf("producer release '%s:%s' phase is %s", op.release.Namespace, op.release.Name, phase),
+			ObservedGeneration: item.Generation,
+		}
+		if meta.SetStatusCondition(&item.Status.Conditions, condition) {
+			if err := r.Status().Update(op.ctx, item); err != nil {
+				op.logger.Error(err, "unable to settle connection readiness", "connection", item.Name)
+			}
+		}
+	}
 }
 
 // deleteExposedConnections removes the Connections owned by this release.

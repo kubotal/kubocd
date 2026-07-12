@@ -98,6 +98,13 @@ func (p *PckContainer) SetPackage(pck *Package, status *Status, revision string,
 	if err != nil {
 		return fmt.Errorf("schema.context: %w", err)
 	}
+	// A default makes no sense on a schema.context ref: the name always comes
+	// from the Context resource (and nothing would render the template).
+	for path, info := range p.ContextConnectionRefs {
+		if info.HasDefault {
+			return fmt.Errorf("schema.context: '%s': 'default' is not allowed on a context connectionRef (the name comes from the Context)", path)
+		}
+	}
 	return nil
 }
 

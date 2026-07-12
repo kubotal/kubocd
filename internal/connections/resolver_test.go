@@ -24,7 +24,6 @@ import (
 	"strings"
 	"testing"
 
-	fluxmeta "github.com/fluxcd/pkg/apis/meta"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -61,7 +60,7 @@ func pgConnection(conditions []metav1.Condition) *kv1alpha1.Connection {
 		Spec: kv1alpha1.ConnectionSpec{
 			Contract:  "database-server",
 			Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.local", "port": 5432}`)},
-			SecretRef: &fluxmeta.LocalObjectReference{Name: "pg-creds"},
+			SecretRef: &kv1alpha1.ConnectionSecretRef{Name: "pg-creds"},
 		},
 		Status: kv1alpha1.ConnectionStatus{Conditions: conditions},
 	}
@@ -346,5 +345,71 @@ func TestConsumerStore(t *testing.T) {
 	store.UnRegister(relC)
 	if len(store.GetConsumers(keyA)) != 0 {
 		t.Fatalf("expected no consumer of keyA after unregister")
+	}
+}
+
+func TestResolveSecretNamespaceSemantics(t *testing.T) {
+	// Connection in 'infra', consumer release in 'apps', override secret owned by the consumer
+	conn := pgConnection(nil)
+	conn.Namespace = "infra"
+	c := newFakeClient(t, databaseContract(), conn)
+	resolution, err := ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": map[string]interface{}{
+			"ref":       map[string]interface{}{"name": "cnpg-postgresql", "namespace": "infra"},
+			"secretRef": map[string]interface{}{"name": "my-own-creds"},
+		}},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != "my-own-creds" || secret["namespace"] != "apps" {
+		t.Errorf("a consumer override lives in the CONSUMER namespace, got %v", secret)
+	}
+	// Without override: the connection secret lives in the connection namespace
+	resolution, err = ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": map[string]interface{}{
+			"ref": map[string]interface{}{"name": "cnpg-postgresql", "namespace": "infra"},
+		}},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	secret = resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != "pg-creds" || secret["namespace"] != "infra" {
+		t.Errorf("a connection secret lives in the connection namespace, got %v", secret)
+	}
+}
+
+func TestResolveClusterConnectionSecretNamespace(t *testing.T) {
+	clusterConn := &kv1alpha1.ClusterConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-db"},
+		Spec: kv1alpha1.ConnectionSpec{
+			Contract:  "database-server",
+			Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.corp", "port": 5432, "driver": "org.postgresql.Driver", "dbName": "corp"}`)},
+			SecretRef: &kv1alpha1.ConnectionSecretRef{Name: "corp-db-creds", Namespace: "platform-secrets"},
+		},
+	}
+	contract := databaseContract()
+	contract.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{
+		"engine": {"type": "string", "required": true},
+		"host":   {"type": "string", "required": true},
+		"port":   {"type": "integer", "required": true},
+		"driver": {"type": "string"},
+		"dbName": {"type": "string"}
+	}`)}
+	c := newFakeClient(t, contract, clusterConn)
+	resolution, err := ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "corp-db"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != "corp-db-creds" || secret["namespace"] != "platform-secrets" {
+		t.Errorf("a ClusterConnection secret lives where its secretRef.namespace says, got %v", secret)
 	}
 }

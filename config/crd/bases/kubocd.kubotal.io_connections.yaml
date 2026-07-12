@@ -70,10 +70,19 @@ spec:
               secretRef:
                 description: |-
                   SecretRef references the Secret carrying the credentials for this connection.
-                  The Secret is expected in the same namespace as the Connection.
+                  For a namespaced Connection the Secret lives in the Connection namespace
+                  (secretRef.namespace must be empty). For a ClusterConnection,
+                  secretRef.namespace tells where the Secret lives and is required.
                 properties:
                   name:
-                    description: Name of the referent.
+                    minLength: 1
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace of the Secret. Only meaningful (and required) on a
+                      ClusterConnection, which has no namespace of its own to resolve the
+                      Secret in. Forbidden on a namespaced Connection, whose Secret always
+                      lives in the Connection namespace (enforced by the admission webhook).
                     type: string
                 required:
                 - name

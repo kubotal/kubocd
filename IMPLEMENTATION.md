@@ -93,7 +93,9 @@ Resolution engine ([internal/connections](internal/connections)):
 Release controller ([internal/controller](internal/controller)):
 
 - Resolution pre-pass inserted after parameters handling and BEFORE any module rendering. On waiting: phase
-  `WAIT_CONNECTIONS`, `status.missingConnections`, event, no requeue (watch-driven).
+  `WAIT_CONNECTIONS`, `status.missingConnections`, event. Unblocking is watch-driven, plus a 30s safety requeue closing
+  the lost-wakeup window (an event landing between the resolution read and the consumer-store registration would
+  otherwise never re-trigger the release).
 - Producer side: `handleExposedConnections` creates/updates the Connections (named `<release>` or `<release>-<name>`,
   label `kubocd.kubotal.io/release`, controller ownerReference), validates values against the Contract, prunes
   no-longer-exposed ones, and maintains the `Ready` condition from the producer readiness. Explicit deletion on release
@@ -113,6 +115,19 @@ Deployment artifacts: CRD manifests (`config/crd/bases`), samples (`config/sampl
 
 ## Implementation choices
 
+Post-review hardening (adversarial review pass):
+
+- Contracts are validated at admission (values AND secret schemas de-sugared), and the release controller watches
+  Contracts (create/fix unblocks erroring releases immediately, not at backoff time).
+- The webhook validators read Contracts through the API reader (no cache): a Contract created milliseconds before its
+  first Connection is visible.
+- connectionRef defaults: rejected on schema.context refs (the name always comes from the Context), and the
+  templated-only rule is enforced at collection time too, closing the raw-`$schema` forgery bypass.
+- The templated-default rendering deep-copies the merged parameters: the cached package DefaultParameters cannot be
+  contaminated across releases.
+- Exposed connection names are validated against the 63-character limit, and user-added labels on exposed Connections
+  are preserved on update.
+
 Ambiguous points resolved as follows (simplest option, documented):
 
 - **Lookup order without explicit namespace**: Connection in the release namespace first, then ClusterConnection. An
@@ -122,7 +137,11 @@ Ambiguous points resolved as follows (simplest option, documented):
   (`platform.connections.oidc: keycloak`).
 - **Resolved object shape** substituted in the data model:
   `{name, namespace, contract, values: {...}, secret: {name, namespace}}`. `secret` is always present (empty name when
-  none), so templates can use `.secret.name` unconditionally.
+  none), so templates can use `.secret.name` unconditionally. `secret.namespace` semantics: a consumer secretRef
+  override lives in the CONSUMER namespace, a namespaced Connection secret in the Connection namespace, and a
+  ClusterConnection secret where its `secretRef.namespace` says (that field is required on ClusterConnection and
+  forbidden on Connection, webhook-enforced). Integral numbers in values are normalized to int64 (no scientific notation
+  in templates).
 - **Connection names from exposes**: nameless expose -> `<release>`, named expose -> `<release>-<name>`. A single
   nameless expose is allowed.
 - **Fatal vs retryable**: resolution errors (unknown contract, non-conforming values, contract mismatch) are retried
@@ -175,12 +194,11 @@ Test layout:
 - The consumer store is in-memory: on controller restart it is rebuilt as releases reconcile, so a connection event
   arriving in the tiny window before a consumer's first reconciliation would not fan out (the initial reconciliation
   itself covers the state anyway).
-- No watch on Contract resources: creating a missing Contract is picked up through the retry backoff of the
-  consumer/producer, not by an event.
 - envtest does not run the kube garbage collector, so release deletion also deletes owned Connections explicitly
   (finalizer path); in a real cluster the ownerReference GC would cover it anyway.
 - `connectionRef` is not supported inside array items.
-- Readiness of an exposed Connection can lag when the producer degrades early in its own pipeline (see implementation
-  choices).
+- The Ready condition of exposed Connections is also downgraded on early-exit reconciles of the producer (phase
+  transitions), so it no longer goes stale on degradation. It is only refreshed on phase TRANSITIONS, not on every
+  reconcile.
 - The webhook reads Contracts through the manager cache: a Contract created milliseconds before a Connection may
   transiently be reported as not found.

@@ -217,20 +217,28 @@ func createReadyContext(name string, content string) {
 	}, "10s", "100ms").Should(Equal(kubocdv1alpha1.ContextPhaseReady))
 }
 
-// createOidcConnection creates the autonomous (hand-written) 'keycloak' oidc Connection.
+// createOidcConnection creates (or RESETS) the autonomous 'keycloak' oidc
+// Connection. The reset matters: some specs mutate its values, and a shared
+// fixture left polluted would leak into the following specs.
 func createOidcConnection() {
 	issuerUri := "https://kc.example.com"
+	spec := kubocdv1alpha1.ConnectionSpec{
+		Contract: "oidc",
+		Values:   &apiextensionsv1.JSON{Raw: []byte(fmt.Sprintf(`{"issuerUri": %q}`, issuerUri))},
+	}
+	existing := &kubocdv1alpha1.Connection{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: "keycloak", Namespace: "default"}, existing)
+	if err == nil {
+		existing.Spec = spec
+		Expect(k8sClient.Update(ctx, existing)).To(Succeed())
+		return
+	}
+	Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	connection := &kubocdv1alpha1.Connection{
 		ObjectMeta: metav1.ObjectMeta{Name: "keycloak", Namespace: "default"},
-		Spec: kubocdv1alpha1.ConnectionSpec{
-			Contract: "oidc",
-			Values:   &apiextensionsv1.JSON{Raw: []byte(fmt.Sprintf(`{"issuerUri": %q}`, issuerUri))},
-		},
+		Spec:       spec,
 	}
-	err := k8sClient.Create(ctx, connection)
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		Expect(err).NotTo(HaveOccurred())
-	}
+	Expect(k8sClient.Create(ctx, connection)).To(Succeed())
 }
 
 func createRelease(name, repository string, parameters string, contexts ...string) {
@@ -576,5 +584,80 @@ var _ = Describe("Connections model", func() {
 			Expect(valuesA["db"].(map[string]interface{})["host"]).To(Equal("inst1.default.svc"))
 			Expect(valuesB["db"].(map[string]interface{})["host"]).To(Equal("inst2.default.svc"))
 		})
+	})
+})
+
+// ------------------------------------- Review fixes: prune, conflict, cluster
+var _ = Describe("Exposed connections lifecycle (review fixes)", func() {
+
+	BeforeEach(func() {
+		createTestContracts()
+		registerTestPackage("test.local/packages/pkga", producerPackage)
+		registerTestPackage("test.local/packages/pkgb", consumerPackage)
+		registerTestPackage("test.local/packages/pkglist", templatedExposesPackage)
+	})
+
+	It("should prune the Connection of a removed expose", func() {
+		createRelease("prodprune", "test.local/packages/pkglist", `{"catalogs": ["alpha", "beta"]}`)
+		defer deleteRelease("prodprune")
+		Eventually(releasePhase("prodprune"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+		for _, name := range []string{"prodprune-alpha", "prodprune-beta"} {
+			_, err := getConnection(name)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		By("removing one element of the templated exposes list")
+		fetched := &kubocdv1alpha1.Release{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "prodprune", Namespace: "default"}, fetched)).To(Succeed())
+		fetched.Spec.Parameters = &apiextensionsv1.JSON{Raw: []byte(`{"catalogs": ["alpha"]}`)}
+		Expect(k8sClient.Update(ctx, fetched)).To(Succeed())
+		Eventually(func() bool {
+			_, err := getConnection("prodprune-beta")
+			return apierrors.IsNotFound(err)
+		}, "20s", "100ms").Should(BeTrue(), "the removed expose must be pruned")
+		_, err := getConnection("prodprune-alpha")
+		Expect(err).NotTo(HaveOccurred(), "the kept expose must survive the prune")
+	})
+
+	It("should put the producer in ERROR when the exposed name is squatted by a not-owned Connection", func() {
+		squatter := &kubocdv1alpha1.Connection{
+			ObjectMeta: metav1.ObjectMeta{Name: "prodsquat", Namespace: "default"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract: "database-server",
+				Values:   &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "x", "port": 1}`)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, squatter)).To(Succeed())
+		defer func() { _ = k8sClient.Delete(ctx, squatter) }()
+
+		createRelease("prodsquat", "test.local/packages/pkga", "")
+		defer deleteRelease("prodsquat")
+		Eventually(releasePhase("prodsquat"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseError))
+	})
+
+	It("should consume a ClusterConnection, with its cluster-scoped secret namespace", func() {
+		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
+		createOidcConnection()
+		clusterConn := &kubocdv1alpha1.ClusterConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "extdb-global"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  "database-server",
+				Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.corp.global", "port": 5432}`)},
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "extdb-creds", Namespace: "platform-secrets"},
+			},
+		}
+		err := k8sClient.Create(ctx, clusterConn)
+		if err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue())
+		}
+
+		createRelease("consccl", "test.local/packages/pkgb", `{"metadataDb": "extdb-global"}`, "ctx-full")
+		defer deleteRelease("consccl")
+		Eventually(releasePhase("consccl"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		values, err := helmReleaseValues("consccl")
+		Expect(err).NotTo(HaveOccurred())
+		db := values["db"].(map[string]interface{})
+		Expect(db["host"]).To(Equal("db.corp.global"))
+		Expect(db["secretName"]).To(Equal("extdb-creds"))
 	})
 })

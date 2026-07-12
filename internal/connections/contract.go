@@ -20,6 +20,7 @@ import (
 	"fmt"
 	kv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/kuboschema"
+	"math"
 
 	"github.com/xeipuuv/gojsonschema"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -27,7 +28,9 @@ import (
 )
 
 // JsonToMap decodes an apiextensions JSON blob into a map. A nil blob decodes
-// to an empty map.
+// to an empty map. Integral numbers are normalized to int64: the default
+// float64 decoding would render large integers in scientific notation inside
+// templates (i.e a port or a quota of 10000000 becoming "1e+07").
 func JsonToMap(blob *apiextensionsv1.JSON) (map[string]interface{}, error) {
 	result := make(map[string]interface{})
 	if blob == nil || len(blob.Raw) == 0 {
@@ -37,7 +40,36 @@ func JsonToMap(blob *apiextensionsv1.JSON) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	normalizeNumbers(result)
 	return result, nil
+}
+
+// normalizeNumbers converts integral float64 values (within the exact float64
+// integer range) to int64, in place, recursively.
+func normalizeNumbers(m map[string]interface{}) {
+	for k, v := range m {
+		m[k] = normalizeNumber(v)
+	}
+}
+
+func normalizeNumber(v interface{}) interface{} {
+	switch value := v.(type) {
+	case float64:
+		if value == math.Trunc(value) && math.Abs(value) < (1<<53) {
+			return int64(value)
+		}
+		return value
+	case map[string]interface{}:
+		normalizeNumbers(value)
+		return value
+	case []interface{}:
+		for i := range value {
+			value[i] = normalizeNumber(value[i])
+		}
+		return value
+	default:
+		return v
+	}
 }
 
 // ValidateAgainstContract validates connection values against the values schema

@@ -141,3 +141,107 @@ var _ = Describe("Connection Webhook", func() {
 		Expect(err.Error()).To(ContainSubstring("conform"))
 	})
 })
+
+var _ = Describe("Connection Webhook - secretRef and values shape", func() {
+
+	const shapeContract = "shape-contract-wh"
+
+	BeforeEach(func() {
+		contract := &kubocdv1alpha1.Contract{
+			ObjectMeta: metav1.ObjectMeta{Name: shapeContract},
+			Spec:       kubocdv1alpha1.ContractSpec{},
+		}
+		err := k8sClient.Create(ctx, contract)
+		if err != nil {
+			Expect(err.Error()).To(ContainSubstring("already exists"))
+		}
+	})
+
+	It("should reject a namespaced Connection carrying secretRef.namespace", func() {
+		conn := &kubocdv1alpha1.Connection{
+			ObjectMeta: metav1.ObjectMeta{Name: "conn-badsecretns", Namespace: "default"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  shapeContract,
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "creds", Namespace: "elsewhere"},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, conn) }, "2s", "500ms").ShouldNot(Succeed())
+	})
+
+	It("should require secretRef.namespace on a ClusterConnection", func() {
+		missing := &kubocdv1alpha1.ClusterConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "cconn-nosecretns"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  shapeContract,
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "creds"},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, missing) }, "2s", "500ms").ShouldNot(Succeed())
+
+		valid := &kubocdv1alpha1.ClusterConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "cconn-secretns"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  shapeContract,
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "creds", Namespace: "platform-secrets"},
+			},
+		}
+		Eventually(func() error { return k8sClient.Create(ctx, valid) }).Should(Succeed())
+		Expect(k8sClient.Delete(ctx, valid)).To(Succeed())
+	})
+
+	It("should reject non-object values even without a Contract values schema", func() {
+		conn := &kubocdv1alpha1.Connection{
+			ObjectMeta: metav1.ObjectMeta{Name: "conn-badvalues", Namespace: "default"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract: shapeContract,
+				Values:   &apiextensionsv1.JSON{Raw: []byte(`[1, 2, 3]`)},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, conn) }, "2s", "500ms").ShouldNot(Succeed())
+	})
+})
+
+var _ = Describe("Contract Webhook", func() {
+
+	It("should accept a valid Contract (values and secret parsed)", func() {
+		contract := &kubocdv1alpha1.Contract{
+			ObjectMeta: metav1.ObjectMeta{Name: "valid-contract-wh"},
+			Spec: kubocdv1alpha1.ContractSpec{
+				Values: &apiextensionsv1.JSON{Raw: []byte(`{"host": {"type": "string", "required": true}}`)},
+				Secret: &apiextensionsv1.JSON{Raw: []byte(`{"password": {"type": "string", "required": true}}`)},
+			},
+		}
+		Eventually(func() error { return k8sClient.Create(ctx, contract) }).Should(Succeed())
+		Expect(k8sClient.Delete(ctx, contract)).To(Succeed())
+	})
+
+	It("should reject a Contract with an invalid values schema", func() {
+		contract := &kubocdv1alpha1.Contract{
+			ObjectMeta: metav1.ObjectMeta{Name: "invalid-contract-wh"},
+			Spec: kubocdv1alpha1.ContractSpec{
+				Values: &apiextensionsv1.JSON{Raw: []byte(`{"host": {"type": "no-such-type"}}`)},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+	})
+
+	It("should reject a Contract with an invalid secret schema (previously never parsed)", func() {
+		contract := &kubocdv1alpha1.Contract{
+			ObjectMeta: metav1.ObjectMeta{Name: "invalid-secret-contract-wh"},
+			Spec: kubocdv1alpha1.ContractSpec{
+				Secret: &apiextensionsv1.JSON{Raw: []byte(`{"password": {"type": "string", "unknownAttr": true}}`)},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+	})
+
+	It("should reject connectionRef inside a Contract schema", func() {
+		contract := &kubocdv1alpha1.Contract{
+			ObjectMeta: metav1.ObjectMeta{Name: "connref-contract-wh"},
+			Spec: kubocdv1alpha1.ContractSpec{
+				Values: &apiextensionsv1.JSON{Raw: []byte(`{"db": {"type": "connectionRef", "contract": "database-server"}}`)},
+			},
+		}
+		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+	})
+})

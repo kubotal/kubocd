@@ -361,6 +361,9 @@ var controllerCmd = &cobra.Command{
 			Watches(&kubocdv1alpha1.Config{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).
 			Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
 			Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+			// Contract changes are rare but unblock erroring releases (missing or
+			// fixed Contract): cheapest correct handler is reconcile-all.
+			Watches(&kubocdv1alpha1.Contract{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).
 			Complete(releaseReconciler)
 		if err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "Release")

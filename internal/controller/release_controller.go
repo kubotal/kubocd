@@ -396,9 +396,19 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	}
 	if missingConnections != "" {
 		// Gating: the release is on hold until all consumed connections exist and
-		// are ready. No requeue needed: we watch the connections of interest.
+		// are ready. Unblocking is watch-driven, but a safety requeue closes the
+		// lost-wakeup window (an event landing between the resolution read and
+		// SetConsumed above would otherwise never re-trigger this release).
 		r.Event(op.release, "Normal", "MissingConnection", fmt.Sprintf("Waiting for connection(s) '%s' to be available and ready", missingConnections))
-		return r.updateStatus(op, kv1alpha1.ReleasePhaseWaitConnections, forceUpdate)
+		result, err := r.updateStatus(op, kv1alpha1.ReleasePhaseWaitConnections, forceUpdate)
+		if err != nil {
+			return result, err
+		}
+		if result.RequeueAfter > 0 {
+			// Requeue due to a status update error: keep the shorter one
+			return result, nil
+		}
+		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
 	}
 
 	// -------------------------------------------------------------------- Render all values
@@ -535,6 +545,14 @@ func HandleParameters(release *kv1alpha1.Release, kcontext map[string]interface{
 
 	parameters = misc.MergeMaps(pckContainer.DefaultParameters, parameters)
 
+	// MergeMaps builds a new top-level map but ALIASES the nested maps coming
+	// from the cached DefaultParameters of the package. The connectionRef
+	// default rendering below writes in place: without a deep copy it would
+	// contaminate the package cache across releases.
+	if len(pckContainer.ParameterConnectionRefs) > 0 {
+		parameters = misc.DeepCopyMap(parameters)
+	}
+
 	// A connectionRef parameter may carry a templated default, evaluated against
 	// the Context (i.e "{{ .Context.platform.connections.oidc }}"). Render such
 	// values now. A value rendering to an empty string means 'not set'.
@@ -660,6 +678,12 @@ func (r *ReleaseReconciler) updateStatus(op *releaseOperation, phase kv1alpha1.R
 		r.RoleStore.RegisterRelease(op.request.NamespacedName, op.roles)
 	} else {
 		r.RoleStore.UnRegisterRelease(op.request.NamespacedName)
+	}
+	if phase != kv1alpha1.ReleasePhaseReady && op.release.Status.Phase != phase {
+		// The release is degrading (or progressing through non-ready phases):
+		// keep the Ready condition of its exposed Connections truthful, even on
+		// paths where the exposes stanza is never rendered (early returns).
+		r.settleExposedConnectionsNotReady(op, phase)
 	}
 	if op.release.Status.Phase == phase && !force {
 		op.logger.V(1).Info("Release phase is already up-to-date", "phase", phase)

@@ -208,6 +208,10 @@ var webhookCmd = &cobra.Command{
 			setupLog.Error(err, "unable to create webhook", "webhook", "Connection")
 			os.Exit(1)
 		}
+		if err = webhookkubocdv1alpha1.SetupContractWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "Contract")
+			os.Exit(1)
+		}
 		// +kubebuilder:scaffold:builder
 
 		if metricsCertWatcher != nil {

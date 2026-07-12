@@ -243,3 +243,48 @@ func TestContractFieldsToSchemaRejectsConnectionRef(t *testing.T) {
 		t.Fatal("expected an error, got none")
 	}
 }
+
+func TestCollectConnectionRefsRejectsForgedLiteralDefault(t *testing.T) {
+	// A raw '$schema' descriptor bypasses the de-sugaring: collection is the
+	// choke point that must still enforce the templated-default rule.
+	schema := map[string]interface{}{
+		"$schema": "http://json-schema.org/schema#",
+		"type":    "object",
+		"properties": map[string]interface{}{
+			"db": map[string]interface{}{
+				ConnectionRefMarker: map[string]interface{}{"contract": "database-server"},
+				"default":           "hardcoded-connection",
+			},
+		},
+	}
+	_, err := CollectConnectionRefs(schema)
+	if err == nil || !strings.Contains(err.Error(), "template") {
+		t.Fatalf("expected a templated-default error, got %v", err)
+	}
+}
+
+func TestCollectConnectionRefsReportsHasDefault(t *testing.T) {
+	schema, err := Kubo2openAPI(KuboSchema{
+		"properties": map[string]interface{}{
+			"oidc": map[string]interface{}{
+				"type":     ConnectionRefType,
+				"contract": "oidc",
+				"default":  "{{ .Context.platform.connections.oidc }}",
+			},
+			"db": map[string]interface{}{
+				"type":     ConnectionRefType,
+				"contract": "database-server",
+			},
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("Kubo2openAPI failed: %v", err)
+	}
+	refs, err := CollectConnectionRefs(schema)
+	if err != nil {
+		t.Fatalf("CollectConnectionRefs failed: %v", err)
+	}
+	if !refs["oidc"].HasDefault || refs["db"].HasDefault {
+		t.Fatalf("bad HasDefault flags: %+v", refs)
+	}
+}
