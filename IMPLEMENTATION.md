@@ -200,5 +200,3 @@ Test layout:
 - The Ready condition of exposed Connections is also downgraded on early-exit reconciles of the producer (phase
   transitions), so it no longer goes stale on degradation. It is only refreshed on phase TRANSITIONS, not on every
   reconcile.
-- The webhook reads Contracts through the manager cache: a Contract created milliseconds before a Connection may
-  transiently be reported as not found.

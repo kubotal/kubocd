@@ -45,6 +45,7 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -356,11 +357,13 @@ var controllerCmd = &cobra.Command{
 			Owns(&sourcev1.OCIRepository{}).
 			Owns(&sourcev1.HelmRepository{}).
 			Owns(&fluxv2.HelmRelease{}).
-			Owns(&kubocdv1alpha1.Connection{}).
+			Owns(&kubocdv1alpha1.Connection{}, builder.WithPredicates(controller.ConnectionChangePredicate())).
 			Watches(&kubocdv1alpha1.Context{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromContext)).
 			Watches(&kubocdv1alpha1.Config{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).
-			Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
-			Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+			Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers),
+				builder.WithPredicates(controller.ConnectionChangePredicate())).
+			Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers),
+				builder.WithPredicates(controller.ConnectionChangePredicate())).
 			// Contract changes are rare but unblock erroring releases (missing or
 			// fixed Contract): cheapest correct handler is reconcile-all.
 			Watches(&kubocdv1alpha1.Contract{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).

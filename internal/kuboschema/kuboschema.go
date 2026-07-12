@@ -131,6 +131,18 @@ func handleNode(path string, node2 map[string]interface{}, additionalProperties 
 		if !ok {
 			return nil, false, fmt.Errorf("invalid 'properties' attribute for node '%s' (type is not a map)", path)
 		}
+		// patternProperties children are passed through raw (no de-sugaring):
+		// a connectionRef there could never be collected nor resolved, reject
+		// it with a clear error instead of a cryptic validation failure.
+		if patternProps, ok := node["patternProperties"].(map[string]interface{}); ok {
+			for pattern, v := range patternProps {
+				if child, ok := v.(map[string]interface{}); ok {
+					if t, _ := child["type"].(string); t == ConnectionRefType {
+						return nil, false, fmt.Errorf("node '%s': %s is not supported under patternProperties ('%s')", path, ConnectionRefType, pattern)
+					}
+				}
+			}
+		}
 		for k, v := range kuboPropertiesMap {
 			vMap, ok := v.(map[string]interface{})
 			if !ok {

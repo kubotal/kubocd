@@ -165,7 +165,9 @@ var _ = Describe("Connection Webhook - secretRef and values shape", func() {
 				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "creds", Namespace: "elsewhere"},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, conn) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, conn)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("secretRef.namespace is not allowed"))
 	})
 
 	It("should require secretRef.namespace on a ClusterConnection", func() {
@@ -176,7 +178,9 @@ var _ = Describe("Connection Webhook - secretRef and values shape", func() {
 				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "creds"},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, missing) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, missing)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("secretRef.namespace is required"))
 
 		valid := &kubocdv1alpha1.ClusterConnection{
 			ObjectMeta: metav1.ObjectMeta{Name: "cconn-secretns"},
@@ -197,7 +201,9 @@ var _ = Describe("Connection Webhook - secretRef and values shape", func() {
 				Values:   &apiextensionsv1.JSON{Raw: []byte(`[1, 2, 3]`)},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, conn) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, conn)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("values must be an object"))
 	})
 })
 
@@ -222,7 +228,9 @@ var _ = Describe("Contract Webhook", func() {
 				Values: &apiextensionsv1.JSON{Raw: []byte(`{"host": {"type": "no-such-type"}}`)},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, contract)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("invalid values schema"))
 	})
 
 	It("should reject a Contract with an invalid secret schema (previously never parsed)", func() {
@@ -232,7 +240,9 @@ var _ = Describe("Contract Webhook", func() {
 				Secret: &apiextensionsv1.JSON{Raw: []byte(`{"password": {"type": "string", "unknownAttr": true}}`)},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, contract)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("invalid secret schema"))
 	})
 
 	It("should reject connectionRef inside a Contract schema", func() {
@@ -242,6 +252,8 @@ var _ = Describe("Contract Webhook", func() {
 				Values: &apiextensionsv1.JSON{Raw: []byte(`{"db": {"type": "connectionRef", "contract": "database-server"}}`)},
 			},
 		}
-		Consistently(func() error { return k8sClient.Create(ctx, contract) }, "2s", "500ms").ShouldNot(Succeed())
+		err := k8sClient.Create(ctx, contract)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not allowed in a Contract schema"))
 	})
 })

@@ -92,6 +92,7 @@ modules:
         host: "{{ .Parameters.metadataDb.values.host }}"
         port: "{{ .Parameters.metadataDb.values.port }}"
         secretName: "{{ .Parameters.metadataDb.secret.name }}"
+        secretNamespace: "{{ .Parameters.metadataDb.secret.namespace }}"
       oidc:
         issuerUri: "{{ .Context.platform.connections.oidc.values.issuerUri }}"
       raw: "{{ .Context.platform.raw }}"
@@ -659,5 +660,60 @@ var _ = Describe("Exposed connections lifecycle (review fixes)", func() {
 		db := values["db"].(map[string]interface{})
 		Expect(db["host"]).To(Equal("db.corp.global"))
 		Expect(db["secretName"]).To(Equal("extdb-creds"))
+		Expect(db["secretNamespace"]).To(Equal("platform-secrets"),
+			"a ClusterConnection secret lives where its secretRef.namespace says")
+
+		_ = k8sClient.Delete(ctx, clusterConn)
+	})
+
+	// Review fix: consumer transitions after first READY
+	It("should flip a READY consumer back to WAIT_CONNECTIONS when its connection disappears", func() {
+		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
+		createOidcConnection()
+		ephemeral := &kubocdv1alpha1.Connection{
+			ObjectMeta: metav1.ObjectMeta{Name: "ephemeraldb", Namespace: "default"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract: "database-server",
+				Values:   &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "eph.local", "port": 5432}`)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, ephemeral)).To(Succeed())
+
+		createRelease("consflip", "test.local/packages/pkgb", `{"metadataDb": "ephemeraldb"}`, "ctx-full")
+		defer deleteRelease("consflip")
+		Eventually(releasePhase("consflip"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		By("deleting the consumed connection")
+		Expect(k8sClient.Delete(ctx, ephemeral)).To(Succeed())
+		Eventually(releasePhase("consflip"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseWaitConnections))
+	})
+
+	// Review fix: a created (or fixed) Contract re-triggers erroring releases
+	It("should recover from a missing Contract once it is created", func() {
+		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
+		createOidcConnection()
+		lateConn := &kubocdv1alpha1.Connection{
+			ObjectMeta: metav1.ObjectMeta{Name: "latedb", Namespace: "default"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract: "database-server",
+				Values:   &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "late.local", "port": 5432}`)},
+			},
+		}
+		err := k8sClient.Create(ctx, lateConn)
+		if err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue())
+		}
+		By("deleting the Contract the connection depends on")
+		contract := &kubocdv1alpha1.Contract{ObjectMeta: metav1.ObjectMeta{Name: "database-server"}}
+		Expect(k8sClient.Delete(ctx, contract)).To(Succeed())
+
+		createRelease("conslate", "test.local/packages/pkgb", `{"metadataDb": "latedb"}`, "ctx-full")
+		defer deleteRelease("conslate")
+		Eventually(releasePhase("conslate"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseError))
+
+		By("recreating the Contract: the release must recover")
+		createTestContracts()
+		Eventually(releasePhase("conslate"), "30s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+		_ = k8sClient.Delete(ctx, lateConn)
 	})
 })

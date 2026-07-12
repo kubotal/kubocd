@@ -49,7 +49,12 @@ const connectionNotReadyReason = "ProducerNotReady"
 // release ('exposes' stanza of the package, already rendered in the producer
 // scope), prunes the ones no longer exposed, and maintains their Ready
 // condition from the readiness of this (producer) release.
-func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rendered *kubopackage.Rendered, producerReady bool) ReconcileError {
+func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rendered *kubopackage.Rendered, phase kv1alpha1.ReleasePhase) ReconcileError {
+	if len(rendered.Exposes) > 0 && len(op.release.Name) > 63 {
+		// The release name is the VALUE of the kubocd.kubotal.io/release label
+		// on exposed Connections, and label values are capped at 63 characters.
+		return NewReconcileError(fmt.Errorf("release name '%s' exceeds 63 characters and cannot label its exposed connections", op.release.Name), true, "ConnectionExpose")
+	}
 	desired := make(map[string]*kv1alpha1.Connection, len(rendered.Exposes))
 	for idx := range rendered.Exposes {
 		expose := &rendered.Exposes[idx]
@@ -81,7 +86,7 @@ func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rende
 	}
 	// ------------------------------------------------ Create or update desired Connections
 	for _, connection := range desired {
-		reconcileError := r.applyExposedConnection(op, connection, producerReady)
+		reconcileError := r.applyExposedConnection(op, connection, phase)
 		if reconcileError != nil {
 			return reconcileError
 		}
@@ -93,10 +98,10 @@ func (r *ReleaseReconciler) handleExposedConnections(op *releaseOperation, rende
 // expose, validating its values against the Contract.
 func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose *kubopackage.RenderedExpose) (*kv1alpha1.Connection, error) {
 	connectionName := expose.ConnectionName(op.release.Name)
-	if len(connectionName) > 63 {
-		// 63 is the label-value limit (the name is also used as the release
-		// label value); failing here gives a clear error instead of a deep one
-		return nil, fmt.Errorf("resulting connection name '%s' exceeds 63 characters", connectionName)
+	if len(connectionName) > 253 {
+		// Resource names are capped at 253 characters (DNS subdomain).
+		// Failing here gives a clear error instead of a deep apiserver one.
+		return nil, fmt.Errorf("resulting connection name '%s' exceeds 253 characters", connectionName)
 	}
 	contract := &kv1alpha1.Contract{}
 	err := r.Get(op.ctx, types.NamespacedName{Name: expose.Contract}, contract)
@@ -140,8 +145,11 @@ func (r *ReleaseReconciler) buildExposedConnection(op *releaseOperation, expose 
 }
 
 // applyExposedConnection creates or updates one Connection, then aligns its
-// Ready condition with the producer readiness.
-func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired *kv1alpha1.Connection, producerReady bool) ReconcileError {
+// Ready condition with the producer phase. Semantics: True on READY, False on
+// ERROR and on first creation (never ready yet). Transient phases (WAIT_*)
+// and SUSPENDED PRESERVE the last state: an upgrade in progress or a
+// suspension does not mean the published service stopped working.
+func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired *kv1alpha1.Connection, phase kv1alpha1.ReleasePhase) ReconcileError {
 	current := &kv1alpha1.Connection{}
 	err := r.Get(op.ctx, types.NamespacedName{Namespace: desired.Namespace, Name: desired.Name}, current)
 	if err != nil {
@@ -157,7 +165,9 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 		current = desired
 	} else {
 		if !metav1.IsControlledBy(current, op.release) {
-			return NewReconcileError(fmt.Errorf("connection '%s' already exists and is not owned by this release", desired.Name), true, "ConnectionExpose")
+			// Retriable: deleting the squatting Connection must let the release
+			// recover through the standard backoff, without a manual touch.
+			return NewReconcileError(fmt.Errorf("connection '%s' already exists and is not owned by this release", desired.Name), false, "ConnectionExpose")
 		}
 		// Merge our labels instead of replacing the whole map: users may add
 		// their own labels on exposed Connections.
@@ -180,13 +190,13 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 		}
 	}
 	// ------------------------------------------------ Maintain the Ready condition
-	condition := metav1.Condition{
-		Type:               kv1alpha1.ConnectionConditionReady,
-		Status:             misc.Ternary(producerReady, metav1.ConditionTrue, metav1.ConditionFalse),
-		Reason:             misc.Ternary(producerReady, connectionReadyReason, connectionNotReadyReason),
-		Message:            fmt.Sprintf("producer release '%s:%s' readiness", op.release.Namespace, op.release.Name),
-		ObservedGeneration: current.Generation,
+	ready := phase == kv1alpha1.ReleasePhaseReady
+	neverConditioned := len(current.Status.Conditions) == 0
+	if !ready && !neverConditioned && phase != kv1alpha1.ReleasePhaseError {
+		// Transient phase or suspension: preserve the last known state
+		return nil
 	}
+	condition := exposedReadyCondition(op, ready, phase, current.Generation)
 	if meta.SetStatusCondition(&current.Status.Conditions, condition) {
 		err = r.Status().Update(op.ctx, current)
 		if err != nil {
@@ -196,11 +206,26 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 	return nil
 }
 
+// exposedReadyCondition is the SINGLE builder of the Ready condition of
+// exposed Connections: applyExposedConnection and
+// settleExposedConnectionsNotReady must produce identical content for a given
+// state, or the two writers would ping-pong the message within one reconcile.
+func exposedReadyCondition(op *releaseOperation, ready bool, phase kv1alpha1.ReleasePhase, generation int64) metav1.Condition {
+	return metav1.Condition{
+		Type:               kv1alpha1.ConnectionConditionReady,
+		Status:             misc.Ternary(ready, metav1.ConditionTrue, metav1.ConditionFalse),
+		Reason:             misc.Ternary(ready, connectionReadyReason, connectionNotReadyReason),
+		Message:            fmt.Sprintf("producer release '%s:%s' phase is %s", op.release.Namespace, op.release.Name, phase),
+		ObservedGeneration: generation,
+	}
+}
+
 // settleExposedConnectionsNotReady downgrades the Ready condition of the
-// EXISTING Connections owned by this release. Called on any phase degradation,
-// including the early-return paths where the exposes stanza is never rendered
-// (WAIT_OCI, errors...). Best-effort: failures are logged, never propagated
-// (we may already be on an error path).
+// EXISTING Connections owned by this release, on transition to ERROR
+// (including the early-return paths where the exposes stanza is never
+// rendered). Transient WAIT_* phases and SUSPENDED preserve the last state
+// (see applyExposedConnection). Best-effort: failures are logged, never
+// propagated (we may already be on an error path).
 func (r *ReleaseReconciler) settleExposedConnectionsNotReady(op *releaseOperation, phase kv1alpha1.ReleasePhase) {
 	existing := &kv1alpha1.ConnectionList{}
 	err := r.List(op.ctx, existing, client.InNamespace(op.release.Namespace), client.MatchingLabels{ConnectionReleaseLabel: op.release.Name})
@@ -213,13 +238,7 @@ func (r *ReleaseReconciler) settleExposedConnectionsNotReady(op *releaseOperatio
 		if !metav1.IsControlledBy(item, op.release) {
 			continue
 		}
-		condition := metav1.Condition{
-			Type:               kv1alpha1.ConnectionConditionReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             connectionNotReadyReason,
-			Message:            fmt.Sprintf("producer release '%s:%s' phase is %s", op.release.Namespace, op.release.Name, phase),
-			ObservedGeneration: item.Generation,
-		}
+		condition := exposedReadyCondition(op, false, phase, item.Generation)
 		if meta.SetStatusCondition(&item.Status.Conditions, condition) {
 			if err := r.Status().Update(op.ctx, item); err != nil {
 				op.logger.Error(err, "unable to settle connection readiness", "connection", item.Name)

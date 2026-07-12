@@ -37,15 +37,18 @@ import (
 	"github.com/fluxcd/pkg/http/fetch"
 	"github.com/fluxcd/pkg/tar"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -154,15 +157,31 @@ var _ = BeforeSuite(func() {
 
 	findConsumers := EnqueueConsumersOfConnection(consumerStore, testLogger.WithName("connectionWatch"))
 
+	// Same wiring as the controller command: reconcile-all on Contract events
+	findAllReleases := func(watchCtx context.Context, obj client.Object) []reconcile.Request {
+		releases := kubocdv1alpha1.ReleaseList{}
+		if err := k8sManager.GetClient().List(watchCtx, &releases); err != nil {
+			return nil
+		}
+		requests := make([]reconcile.Request, 0, len(releases.Items))
+		for _, item := range releases.Items {
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
+				Name: item.GetName(), Namespace: item.GetNamespace(),
+			}})
+		}
+		return requests
+	}
+
 	err = ctrl.NewControllerManagedBy(k8sManager).
 		For(&kubocdv1alpha1.Release{}).
 		Named("kubocd-release").
 		Owns(&sourcev1.OCIRepository{}).
 		Owns(&sourcev1.HelmRepository{}).
 		Owns(&fluxv2.HelmRelease{}).
-		Owns(&kubocdv1alpha1.Connection{}).
-		Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
-		Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers)).
+		Owns(&kubocdv1alpha1.Connection{}, builder.WithPredicates(ConnectionChangePredicate())).
+		Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers), builder.WithPredicates(ConnectionChangePredicate())).
+		Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers), builder.WithPredicates(ConnectionChangePredicate())).
+		Watches(&kubocdv1alpha1.Contract{}, handler.EnqueueRequestsFromMapFunc(findAllReleases)).
 		Complete(releaseReconciler)
 	Expect(err).NotTo(HaveOccurred())
 

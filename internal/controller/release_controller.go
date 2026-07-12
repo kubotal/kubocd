@@ -393,13 +393,17 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	if missingConnections != op.release.Status.MissingConnections {
 		op.release.Status.MissingConnections = missingConnections
 		forceUpdate = true
+		if missingConnections != "" {
+			// Only on change: the safety requeue below would otherwise re-emit
+			// this event forever for a durably-gated release.
+			r.Event(op.release, "Normal", "MissingConnection", fmt.Sprintf("Waiting for connection(s) '%s' to be available and ready", missingConnections))
+		}
 	}
 	if missingConnections != "" {
 		// Gating: the release is on hold until all consumed connections exist and
 		// are ready. Unblocking is watch-driven, but a safety requeue closes the
 		// lost-wakeup window (an event landing between the resolution read and
 		// SetConsumed above would otherwise never re-trigger this release).
-		r.Event(op.release, "Normal", "MissingConnection", fmt.Sprintf("Waiting for connection(s) '%s' to be available and ready", missingConnections))
 		result, err := r.updateStatus(op, kv1alpha1.ReleasePhaseWaitConnections, forceUpdate)
 		if err != nil {
 			return result, err
@@ -408,7 +412,7 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 			// Requeue due to a status update error: keep the shorter one
 			return result, nil
 		}
-		return ctrl.Result{RequeueAfter: time.Second * 30}, nil
+		return ctrl.Result{RequeueAfter: time.Minute * 2}, nil
 	}
 
 	// -------------------------------------------------------------------- Render all values
@@ -507,7 +511,7 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	}
 	// ------------------------------------------- Publish the connections exposed by this release
 	// Their Ready condition reflects the readiness of this (producer) release.
-	reconcileError = r.handleExposedConnections(op, rendered, phase == kv1alpha1.ReleasePhaseReady)
+	reconcileError = r.handleExposedConnections(op, rendered, phase)
 	if reconcileError != nil {
 		return r.reportError(op, reconcileError, forceUpdate)
 	}
@@ -576,6 +580,10 @@ func HandleParameters(release *kv1alpha1.Release, kcontext map[string]interface{
 		if rendered == "" {
 			misc.DeletePath(parameters, path)
 		} else {
+			if !misc.ValidateK8sName(rendered) {
+				// i.e a template pointing at an OBJECT renders "map[...]"
+				return nil, fmt.Errorf("connectionRef default for '%s' rendered to '%s', which is not a valid connection name (the template must point at a NAME in the Context)", path, rendered)
+			}
 			misc.SetPath(parameters, path, rendered)
 		}
 	}
@@ -679,10 +687,11 @@ func (r *ReleaseReconciler) updateStatus(op *releaseOperation, phase kv1alpha1.R
 	} else {
 		r.RoleStore.UnRegisterRelease(op.request.NamespacedName)
 	}
-	if phase != kv1alpha1.ReleasePhaseReady && op.release.Status.Phase != phase {
-		// The release is degrading (or progressing through non-ready phases):
-		// keep the Ready condition of its exposed Connections truthful, even on
-		// paths where the exposes stanza is never rendered (early returns).
+	if phase == kv1alpha1.ReleasePhaseError && op.release.Status.Phase != phase {
+		// Real degradation: keep the Ready condition of the exposed Connections
+		// truthful, even on paths where the exposes stanza is never rendered
+		// (early returns). Transient WAIT_* phases and SUSPENDED preserve the
+		// last state (the published service is presumed still up).
 		r.settleExposedConnectionsNotReady(op, phase)
 	}
 	if op.release.Status.Phase == phase && !force {

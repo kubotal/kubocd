@@ -224,8 +224,12 @@ type ReleaseStatus struct {
 	MissingDependency string `json:"missingDependency"`
 
 	// MissingConnections lists the connections this release is waiting for
-	// (missing or not ready), when phase is WAIT_CONNECTIONS
-	MissingConnections string `json:"missingConnections"`
+	// (missing or not ready), when phase is WAIT_CONNECTIONS.
+	// Deviation from the no-omitempty status convention: a REQUIRED new status
+	// field breaks the status writes of the previous controller during a
+	// mixed-version rollout.
+	// +optional
+	MissingConnections string `json:"missingConnections,omitempty"`
 }
 
 // +kubebuilder:object:root=true

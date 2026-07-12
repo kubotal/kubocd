@@ -390,7 +390,10 @@ spec:
               missingConnections:
                 description: |-
                   MissingConnections lists the connections this release is waiting for
-                  (missing or not ready), when phase is WAIT_CONNECTIONS
+                  (missing or not ready), when phase is WAIT_CONNECTIONS.
+                  Deviation from the no-omitempty status convention: a REQUIRED new status
+                  field breaks the status writes of the previous controller during a
+                  mixed-version rollout.
                 type: string
               missingDependency:
                 type: string
@@ -438,7 +441,6 @@ spec:
                 type: object
             required:
             - dependencies
-            - missingConnections
             - missingDependency
             - phase
             - printProtected

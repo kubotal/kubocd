@@ -111,6 +111,16 @@ func parseRefValue(value interface{}) (*refValue, error) {
 // conforming) as error. Missing or not-ready targets are NOT errors: they are
 // reported in Waiting, and the release is expected to be gated.
 func ResolveForRelease(ctx context.Context, c client.Client, releaseNamespace string, pckContainer *kubopackage.PckContainer, kcontext map[string]interface{}, parameters map[string]interface{}) (*ReleaseResolution, error) {
+	if len(pckContainer.ParameterConnectionRefs) == 0 && len(pckContainer.ContextConnectionRefs) == 0 {
+		// Fast path: nothing to resolve, nothing will be substituted, no need
+		// to deep-copy the whole parameters/context trees.
+		return &ReleaseResolution{
+			Parameters: parameters,
+			Context:    kcontext,
+			Waiting:    make([]string, 0),
+			WatchKeys:  make([]Key, 0),
+		}, nil
+	}
 	resolution := &ReleaseResolution{
 		Parameters: misc.DeepCopyMap(parameters),
 		Context:    misc.DeepCopyMap(kcontext),
@@ -180,7 +190,7 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 		return nil, nil, fmt.Errorf("connection '%s' implements contract '%s' while '%s' is expected", tgt.key.String(), tgt.spec.Contract, wantContract)
 	}
 	if !kv1alpha1.ConnectionReady(tgt.conditions) {
-		return nil, []Key{tgt.key}, nil
+		return nil, candidates, nil
 	}
 	contract := &kv1alpha1.Contract{}
 	err = c.Get(ctx, types.NamespacedName{Name: tgt.spec.Contract}, contract)
@@ -212,6 +222,11 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 		if tgt.key.Namespace != "" {
 			secretNamespace = tgt.key.Namespace
 		} else {
+			// The webhook enforces this, but it ships in a separate chart: a
+			// controller-only install must not silently render an empty namespace.
+			if tgt.spec.SecretRef.Namespace == "" {
+				return nil, nil, fmt.Errorf("clusterconnection '%s': secretRef.namespace is required (no namespace to resolve the Secret in)", tgt.key.Name)
+			}
 			secretNamespace = tgt.spec.SecretRef.Namespace
 		}
 	}
@@ -226,7 +241,10 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 			"namespace": secretNamespace,
 		},
 	}
-	return object, []Key{tgt.key}, nil
+	// Watch every CANDIDATE, not only the resolved key: after a fallback to a
+	// ClusterConnection, the creation of a shadowing namespaced Connection must
+	// re-trigger the consumer.
+	return object, candidates, nil
 }
 
 // fetchTarget fetches the referenced Connection. Without an explicit

@@ -17,10 +17,12 @@ limitations under the License.
 package connections
 
 import (
+	"bytes"
 	"fmt"
 	kv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/kuboschema"
 	"math"
+	"sync"
 
 	"github.com/xeipuuv/gojsonschema"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -72,23 +74,60 @@ func normalizeNumber(v interface{}) interface{} {
 	}
 }
 
-// ValidateAgainstContract validates connection values against the values schema
-// of a Contract. A Contract without values schema accepts anything.
-func ValidateAgainstContract(contract *kv1alpha1.Contract, values *apiextensionsv1.JSON) error {
+// compiledSchemaCache caches the de-sugared and compiled values schema of
+// Contracts, keyed by name: the schema was otherwise recompiled on every
+// resolution, every expose apply and every admission. Invalidation compares
+// the RAW schema bytes (not the resourceVersion): correct whatever the
+// object lifecycle (recreation, distinct clients in tests...).
+var compiledSchemaCache sync.Map // map[string]compiledContractSchema
+
+type compiledContractSchema struct {
+	raw    []byte
+	schema *gojsonschema.Schema // nil = contract accepts anything
+}
+
+func compiledValuesSchema(contract *kv1alpha1.Contract) (*gojsonschema.Schema, error) {
+	var raw []byte
+	if contract.Spec.Values != nil {
+		raw = contract.Spec.Values.Raw
+	}
+	if cached, ok := compiledSchemaCache.Load(contract.Name); ok {
+		entry := cached.(compiledContractSchema)
+		if bytes.Equal(entry.raw, raw) {
+			return entry.schema, nil
+		}
+	}
 	fields, err := JsonToMap(contract.Spec.Values)
 	if err != nil {
-		return fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
+		return nil, fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
 	}
 	schema, err := kuboschema.ContractFieldsToSchema(fields)
 	if err != nil {
-		return fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
+		return nil, fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
 	}
-	if schema == nil {
-		return nil
+	var compiled *gojsonschema.Schema
+	if schema != nil {
+		compiled, err = gojsonschema.NewSchema(gojsonschema.NewGoLoader(schema))
+		if err != nil {
+			return nil, fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
+		}
 	}
-	compiled, err := gojsonschema.NewSchema(gojsonschema.NewGoLoader(schema))
+	compiledSchemaCache.Store(contract.Name, compiledContractSchema{
+		raw:    append([]byte(nil), raw...),
+		schema: compiled,
+	})
+	return compiled, nil
+}
+
+// ValidateAgainstContract validates connection values against the values schema
+// of a Contract. A Contract without values schema accepts anything.
+func ValidateAgainstContract(contract *kv1alpha1.Contract, values *apiextensionsv1.JSON) error {
+	compiled, err := compiledValuesSchema(contract)
 	if err != nil {
-		return fmt.Errorf("contract '%s': invalid values schema: %w", contract.Name, err)
+		return err
+	}
+	if compiled == nil {
+		return nil
 	}
 	valuesMap, err := JsonToMap(values)
 	if err != nil {

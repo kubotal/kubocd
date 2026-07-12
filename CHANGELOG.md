@@ -12,7 +12,7 @@ Core
     time. Contracts themselves are validated at admission (values and secret schemas).
   - ClusterConnection `secretRef` carries an explicit `namespace` (required there, forbidden on a namespaced
     Connection). The resolved `secret.namespace` follows the owner of the secret: consumer namespace for a reference
-    override, Connection namespace otherwise.
+    override, Connection namespace for a namespaced Connection, and `secretRef.namespace` for a ClusterConnection.
 
 - Empty entries are pruned from generated values object.
 

@@ -129,6 +129,10 @@ func CollectConnectionRefs(schema map[string]interface{}) (map[string]Connection
 
 func collectConnectionRefs(path string, node map[string]interface{}, required bool, inArray bool, refs map[string]ConnectionRefInfo) error {
 	if marker, ok := node[ConnectionRefMarker]; ok {
+		if path == "" {
+			// A ref at the schema ROOT has no property path to resolve into
+			return fmt.Errorf("%s is not supported at the schema root", ConnectionRefType)
+		}
 		if inArray {
 			return fmt.Errorf("node '%s': %s is not supported inside arrays", path, ConnectionRefType)
 		}
