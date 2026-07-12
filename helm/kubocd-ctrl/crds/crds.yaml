@@ -3,6 +3,164 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.17.1
+  name: clusterconnections.kubocd.kubotal.io
+spec:
+  group: kubocd.kubotal.io
+  names:
+    kind: ClusterConnection
+    listKind: ClusterConnectionList
+    plural: clusterconnections
+    shortNames:
+    - cconn
+    - kclusterconnection
+    singular: clusterconnection
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.contract
+      name: Contract
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ClusterConnection is the cluster-scoped counterpart of Connection.
+          Always autonomous (never created from an 'exposes' stanza).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ConnectionSpec defines a published access to a service.
+              Values live in the spec: an autonomous (external) Connection is written by hand
+              by an administrator, without any controller or status, and is always treated as ready.
+            properties:
+              contract:
+                description: |-
+                  Contract is the name of the (cluster-scoped) Contract this connection implements.
+                  spec.values is validated against it.
+                minLength: 1
+                type: string
+              description:
+                description: Short description. Single line only
+                type: string
+              secretRef:
+                description: |-
+                  SecretRef references the Secret carrying the credentials for this connection.
+                  The Secret is expected in the same namespace as the Connection.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    type: string
+                required:
+                - name
+                type: object
+              values:
+                description: |-
+                  Values are the NON-secret data of the connection. Final values only,
+                  never placeholders. Validated against the Contract.
+                x-kubernetes-preserve-unknown-fields: true
+            required:
+            - contract
+            type: object
+          status:
+            description: |-
+              ConnectionStatus defines the observed state of Connection.
+              It is only written by the controller, for Connections created from a package
+              'exposes' stanza. Autonomous Connections have an empty status.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.1
   name: configs.kubocd.kubotal.io
 spec:
   group: kubocd.kubotal.io
@@ -336,6 +494,162 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.17.1
+  name: connections.kubocd.kubotal.io
+spec:
+  group: kubocd.kubotal.io
+  names:
+    kind: Connection
+    listKind: ConnectionList
+    plural: connections
+    shortNames:
+    - conn
+    - kconnection
+    singular: connection
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.contract
+      name: Contract
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Connection is the Schema for the connections API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ConnectionSpec defines a published access to a service.
+              Values live in the spec: an autonomous (external) Connection is written by hand
+              by an administrator, without any controller or status, and is always treated as ready.
+            properties:
+              contract:
+                description: |-
+                  Contract is the name of the (cluster-scoped) Contract this connection implements.
+                  spec.values is validated against it.
+                minLength: 1
+                type: string
+              description:
+                description: Short description. Single line only
+                type: string
+              secretRef:
+                description: |-
+                  SecretRef references the Secret carrying the credentials for this connection.
+                  The Secret is expected in the same namespace as the Connection.
+                properties:
+                  name:
+                    description: Name of the referent.
+                    type: string
+                required:
+                - name
+                type: object
+              values:
+                description: |-
+                  Values are the NON-secret data of the connection. Final values only,
+                  never placeholders. Validated against the Contract.
+                x-kubernetes-preserve-unknown-fields: true
+            required:
+            - contract
+            type: object
+          status:
+            description: |-
+              ConnectionStatus defines the observed state of Connection.
+              It is only written by the controller, for Connections created from a package
+              'exposes' stanza. Autonomous Connections have an empty status.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.1
   name: contexts.kubocd.kubotal.io
 spec:
   group: kubocd.kubotal.io
@@ -448,6 +762,82 @@ spec:
     storage: true
     subresources:
       status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.17.1
+  name: contracts.kubocd.kubotal.io
+spec:
+  group: kubocd.kubotal.io
+  names:
+    kind: Contract
+    listKind: ContractList
+    plural: contracts
+    shortNames:
+    - ctr
+    - kcontract
+    singular: contract
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Contract is the Schema for the contracts API.
+          It carries no status, as there is no controller acting on it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              ContractSpec defines the typed schema of a class of connection.
+              A Contract is referenced by Connections (and by packages, through 'connectionRef'
+              parameters or 'exposes' stanza) to validate the shape of the exchanged values.
+            properties:
+              description:
+                description: Short description. Single line only
+                type: string
+              secret:
+                description: |-
+                  Secret is the schema of the keys expected in the Secret referenced by the
+                  Connection spec.secretRef. Same dialect as Values. Informative: the content
+                  of the Secret itself is never read by the controller.
+                x-kubernetes-preserve-unknown-fields: true
+              values:
+                description: |-
+                  Values is the schema of the Connection spec.values content.
+                  Fields are defined directly under this node, in the KuboCD schema dialect
+                  (same as package schema.parameters, without any 'properties' wrapper).
+                x-kubernetes-preserve-unknown-fields: true
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources: {}
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -837,6 +1227,11 @@ spec:
                 description: HelmReleaseState describe the observed state of child
                   HelmReleases by name
                 type: object
+              missingConnections:
+                description: |-
+                  MissingConnections lists the connections this release is waiting for
+                  (missing or not ready), when phase is WAIT_CONNECTIONS
+                type: string
               missingDependency:
                 type: string
               parameters:
@@ -883,6 +1278,7 @@ spec:
                 type: object
             required:
             - dependencies
+            - missingConnections
             - missingDependency
             - phase
             - printProtected
