@@ -22,6 +22,7 @@ import (
 	kv1alpha1 "kubocd/api/v1alpha1"
 	"kubocd/internal/kuboschema"
 	"math"
+	"sort"
 	"sync"
 
 	"github.com/xeipuuv/gojsonschema"
@@ -117,6 +118,53 @@ func compiledValuesSchema(contract *kv1alpha1.Contract) (*gojsonschema.Schema, e
 		schema: compiled,
 	})
 	return compiled, nil
+}
+
+// ContractSecretKeys returns the Secret keys declared by the 'secret' stanza of
+// a Contract: all of them, and the subset flagged as required. The stanza uses
+// the values dialect, so it is de-sugared the same way.
+// Both lists are SORTED: they end up in a status condition message, which must
+// stay identical from one reconcile to the next or the status would be
+// rewritten (and the connection re-notified) forever.
+func ContractSecretKeys(contract *kv1alpha1.Contract) (declared []string, required []string, err error) {
+	fields, err := JsonToMap(contract.Spec.Secret)
+	if err != nil {
+		return nil, nil, fmt.Errorf("contract '%s': invalid secret schema: %w", contract.Name, err)
+	}
+	schema, err := kuboschema.ContractFieldsToSchema(fields)
+	if err != nil {
+		return nil, nil, fmt.Errorf("contract '%s': invalid secret schema: %w", contract.Name, err)
+	}
+	if schema == nil {
+		return nil, nil, nil
+	}
+	properties, _ := schema["properties"].(map[string]interface{})
+	declared = make([]string, 0, len(properties))
+	for name := range properties {
+		declared = append(declared, name)
+	}
+	sort.Strings(declared)
+	required = toStringList(schema["required"])
+	sort.Strings(required)
+	return declared, required, nil
+}
+
+// toStringList normalizes a de-sugared 'required' attribute, built in-process
+// as a []string but decoded as a []interface{} when it transits through JSON.
+func toStringList(value interface{}) []string {
+	switch list := value.(type) {
+	case []string:
+		return append([]string(nil), list...)
+	case []interface{}:
+		result := make([]string, 0, len(list))
+		for _, item := range list {
+			if str, ok := item.(string); ok {
+				result = append(result, str)
+			}
+		}
+		return result
+	}
+	return nil
 }
 
 // ValidateAgainstContract validates connection values against the values schema

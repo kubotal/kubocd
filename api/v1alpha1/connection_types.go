@@ -28,6 +28,21 @@ import (
 // is always considered ready.
 const ConnectionConditionReady = "Ready"
 
+// ConnectionConditionSecretValid is written by the Connection controller: the
+// Secret referenced by the connection exists and carries the keys declared by
+// the Contract. Handing out credentials which are not there would only move the
+// failure into the consumer pods, so this condition GATES consumption.
+const ConnectionConditionSecretValid = "SecretValid"
+
+// ConnectionConditionReachable is the outcome of the last TCP probe of the
+// service. Deliberately NOT gating: a transient network failure must not put
+// every consumer release of an otherwise valid connection back on hold.
+const ConnectionConditionReachable = "Reachable"
+
+// connectionGatingConditions lists the condition types a connection must satisfy
+// to be consumable. See ConnectionReady.
+var connectionGatingConditions = []string{ConnectionConditionReady, ConnectionConditionSecretValid}
+
 // ConnectionSecretRef references the Secret carrying the credentials of a
 // connection.
 type ConnectionSecretRef struct {
@@ -78,18 +93,30 @@ type ConnectionStatus struct {
 
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// LastProbeTime is the time of the last reachability probe. Absent when the
+	// connection carries nothing to probe (no host/port in its values).
+	// +optional
+	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
 }
 
 // ConnectionReady returns the effective readiness of a connection, given its
-// status conditions: no conditions at all (autonomous Connection) means ready.
-// Otherwise the 'Ready' condition must be present AND True (conditions present
-// without a Ready condition mean NOT ready). Single source of truth: the
-// resolver and any tooling must use this function.
+// status conditions: an explicit AND over the gating conditions, each of them
+// blocking only when it is PRESENT and not True.
+// An ABSENT condition never blocks. That is what keeps an autonomous Connection
+// (written by hand, no controller having reached it yet) consumable, and what
+// allows a new non-gating condition to be introduced without flipping every
+// connection of a live platform to not-ready in one go.
+// Single source of truth: the resolver, the watch predicates and any tooling
+// must use this function.
 func ConnectionReady(conditions []metav1.Condition) bool {
-	if len(conditions) == 0 {
-		return true
+	for _, conditionType := range connectionGatingConditions {
+		condition := meta.FindStatusCondition(conditions, conditionType)
+		if condition != nil && condition.Status != metav1.ConditionTrue {
+			return false
+		}
 	}
-	return meta.IsStatusConditionTrue(conditions, ConnectionConditionReady)
+	return true
 }
 
 // +kubebuilder:object:root=true
@@ -97,6 +124,8 @@ func ConnectionReady(conditions []metav1.Condition) bool {
 // +kubebuilder:resource:scope=Namespaced,shortName=conn;kconnection
 // +kubebuilder:printcolumn:name="Contract",type=string,JSONPath=`.spec.contract`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Credentials",type=string,JSONPath=`.status.conditions[?(@.type=="SecretValid")].status`
+// +kubebuilder:printcolumn:name="Reachable",type=string,JSONPath=`.status.conditions[?(@.type=="Reachable")].status`
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 
@@ -127,6 +156,8 @@ type ConnectionList struct {
 // +kubebuilder:resource:scope=Cluster,shortName=cconn;kclusterconnection
 // +kubebuilder:printcolumn:name="Contract",type=string,JSONPath=`.spec.contract`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Credentials",type=string,JSONPath=`.status.conditions[?(@.type=="SecretValid")].status`
+// +kubebuilder:printcolumn:name="Reachable",type=string,JSONPath=`.status.conditions[?(@.type=="Reachable")].status`
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 

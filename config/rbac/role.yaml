@@ -5,6 +5,17 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
   - kubocd.kubotal.io
   resources:
   - clusterconnections
@@ -13,6 +24,18 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - kubocd.kubotal.io
+  resources:
+  - clusterconnections/status
+  - configs/status
+  - connections/status
+  - contexts/status
+  - releases/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - kubocd.kubotal.io
   resources:
@@ -35,15 +58,4 @@ rules:
   - contexts/finalizers
   - releases/finalizers
   verbs:
-  - update
-- apiGroups:
-  - kubocd.kubotal.io
-  resources:
-  - configs/status
-  - connections/status
-  - contexts/status
-  - releases/status
-  verbs:
-  - get
-  - patch
   - update

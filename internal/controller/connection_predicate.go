@@ -17,10 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"bytes"
 	kv1alpha1 "kubocd/api/v1alpha1"
+	"maps"
 
-	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -28,9 +29,9 @@ import (
 
 // ConnectionChangePredicate filters Connection/ClusterConnection events down
 // to what matters: creations and deletions always pass, updates only when the
-// spec (generation) or the Ready condition changed. Without it, every status
-// write (i.e the producer refreshing a message) fans out a full reconcile of
-// every consumer.
+// spec (generation) or the effective readiness changed. Without it, every
+// status write (i.e the connection controller stamping its last probe time)
+// fans out a full reconcile of every consumer.
 func ConnectionChangePredicate() predicate.Predicate {
 	return predicate.Funcs{
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -40,25 +41,44 @@ func ConnectionChangePredicate() predicate.Predicate {
 			if e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() {
 				return true
 			}
-			return readyStatusOf(e.ObjectOld) != readyStatusOf(e.ObjectNew)
+			return readinessOf(e.ObjectOld) != readinessOf(e.ObjectNew)
 		},
 	}
 }
 
-func readyStatusOf(obj client.Object) metav1.ConditionStatus {
-	var conditions []metav1.Condition
+// ConnectionSpecPredicate filters the events feeding the Connection controller
+// down to spec changes (creations and deletions still pass). The controller
+// stamps the time of its last probe in the status at every pass: without this
+// filter its own writes would come back to it as new events, and the probe
+// would spin instead of running on its requeue period.
+func ConnectionSpecPredicate() predicate.Predicate {
+	return predicate.GenerationChangedPredicate{}
+}
+
+// ConnectionSecretPredicate keeps only the Secret events which can change a
+// propagated copy: a content change. The controller watches the Secrets of the
+// whole cluster, so letting a metadata-only update through would re-reconcile
+// consumer releases for nothing.
+func ConnectionSecretPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldSecret, okOld := e.ObjectOld.(*corev1.Secret)
+			newSecret, okNew := e.ObjectNew.(*corev1.Secret)
+			if !okOld || !okNew {
+				return true
+			}
+			return !maps.EqualFunc(oldSecret.Data, newSecret.Data, bytes.Equal)
+		},
+	}
+}
+
+func readinessOf(obj client.Object) bool {
 	switch connection := obj.(type) {
 	case *kv1alpha1.Connection:
-		conditions = connection.Status.Conditions
+		return kv1alpha1.ConnectionReady(connection.Status.Conditions)
 	case *kv1alpha1.ClusterConnection:
-		conditions = connection.Status.Conditions
+		return kv1alpha1.ConnectionReady(connection.Status.Conditions)
 	default:
-		return metav1.ConditionUnknown
+		return false
 	}
-	condition := meta.FindStatusCondition(conditions, kv1alpha1.ConnectionConditionReady)
-	if condition == nil {
-		// No Ready condition at all: autonomous semantics (ready)
-		return metav1.ConditionTrue
-	}
-	return condition.Status
 }

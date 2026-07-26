@@ -24,6 +24,12 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.conditions[?(@.type=="SecretValid")].status
+      name: Credentials
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Reachable")].status
+      name: Reachable
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -157,6 +163,12 @@ spec:
                   - type
                   type: object
                 type: array
+              lastProbeTime:
+                description: |-
+                  LastProbeTime is the time of the last reachability probe. Absent when the
+                  connection carries nothing to probe (no host/port in its values).
+                format: date-time
+                type: string
             type: object
         type: object
     served: true

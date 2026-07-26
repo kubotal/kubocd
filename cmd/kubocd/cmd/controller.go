@@ -41,6 +41,7 @@ import (
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
@@ -286,6 +287,14 @@ var controllerCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
+		// Index the copies of connection Secrets by the releases consuming them,
+		// so the pruning of a release finds them wherever they landed.
+		err = controller.IndexConnectionSecretConsumers(context.Background(), mgr.GetFieldIndexer())
+		if err != nil {
+			setupLog.Error(err, "Unable to index connection secret copies by consumer")
+			os.Exit(1)
+		}
+
 		findReleaseFromContext := func(ctx context.Context, kcontext client.Object) []reconcile.Request {
 			releases := kubocdv1alpha1.ReleaseList{}
 			listOps := &client.ListOptions{
@@ -350,6 +359,8 @@ var controllerCmd = &cobra.Command{
 		// A change on a consumed Connection/ClusterConnection (creation, values
 		// update, readiness flip) re-reconciles its consumer releases.
 		findConsumers := controller.EnqueueConsumersOfConnection(consumerStore, controllerRootLog.WithName("connectionWatch"))
+		// And a change on a source Secret propagates the rotation to the copies.
+		findSecretConsumers := controller.EnqueueConsumersOfSecret(consumerStore, controllerRootLog.WithName("connectionSecretWatch"))
 
 		err = ctrl.NewControllerManagedBy(mgr).
 			For(&kubocdv1alpha1.Release{}).
@@ -364,12 +375,41 @@ var controllerCmd = &cobra.Command{
 				builder.WithPredicates(controller.ConnectionChangePredicate())).
 			Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers),
 				builder.WithPredicates(controller.ConnectionChangePredicate())).
+			Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(findSecretConsumers),
+				builder.WithPredicates(controller.ConnectionSecretPredicate())).
 			// Contract changes are rare but unblock erroring releases (missing or
 			// fixed Contract): cheapest correct handler is reconcile-all.
 			Watches(&kubocdv1alpha1.Contract{}, handler.EnqueueRequestsFromMapFunc(findReleaseFromConfig)).
 			Complete(releaseReconciler)
 		if err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "Release")
+			os.Exit(1)
+		}
+
+		// -------------------------------------------------------------------------------------- Connection controller setup
+		// One reconciler, two controllers: Connection and ClusterConnection
+		// share their spec and their status.
+		connectionReconciler := &controller.ConnectionReconciler{
+			Client:        mgr.GetClient(),
+			EventRecorder: mgr.GetEventRecorderFor("connection"),
+			Logger:        controllerRootLog.WithName("ConnectionReconciler"),
+		}
+
+		err = ctrl.NewControllerManagedBy(mgr).
+			For(&kubocdv1alpha1.Connection{}, builder.WithPredicates(controller.ConnectionSpecPredicate())).
+			Named("kubocd-connection").
+			Complete(connectionReconciler)
+		if err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "Connection")
+			os.Exit(1)
+		}
+
+		err = ctrl.NewControllerManagedBy(mgr).
+			For(&kubocdv1alpha1.ClusterConnection{}, builder.WithPredicates(controller.ConnectionSpecPredicate())).
+			Named("kubocd-clusterconnection").
+			Complete(connectionReconciler)
+		if err != nil {
+			setupLog.Error(err, "unable to create controller", "controller", "ClusterConnection")
 			os.Exit(1)
 		}
 		// -------------------------------------------------------------------------------------- Context controller setup
