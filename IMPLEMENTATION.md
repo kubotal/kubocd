@@ -81,10 +81,16 @@ Package descriptor ([internal/kubopackage](internal/kubopackage)):
 
 Resolution engine ([internal/connections](internal/connections)):
 
+- `Scope` carries the two namespaces of a release, distinct as soon as `spec.targetNamespace` is set: the namespace of
+  the Release OBJECT, where connections are looked up, and the CONSUMER namespace, where the pods run. `ScopeOf` derives
+  it, falling back to the namespace of the object when no target namespace is set.
 - `ResolveForRelease`: collects all refs (parameters + declared context variables), resolves each one (Connection in the
-  explicit/release namespace, fallback to ClusterConnection when no explicit namespace), checks contract identity,
-  validates values against the Contract, computes the effective secret (reference override > connection `secretRef`) and
-  substitutes the resolved object into copies of the parameters/context maps.
+  explicit namespace or the one of the Release object, fallback to ClusterConnection when no explicit namespace), checks
+  contract identity, validates values against the Contract, computes the effective secret (reference override >
+  connection `secretRef`) and substitutes the resolved object into copies of the parameters/context maps.
+- A secret living outside the CONSUMER namespace is returned as a `SecretCopy` descriptor, and the resolved object points
+  at the LOCAL copy: `SecretCopyName` derives its name from the connection key (`kubocd-conn-<name>-<digest>`), the
+  digest disambiguating two connections sharing a name in distinct namespaces.
 - Missing or not-ready targets are not errors: they are returned as `Waiting` entries plus the candidate watch keys, and
   gate the release.
 - `ConsumerStore`: in-memory release -> consumed-connections index (same pattern as rolestore), feeding the watch
@@ -100,9 +106,22 @@ Release controller ([internal/controller](internal/controller)):
   label `kubocd.kubotal.io/release`, controller ownerReference), validates values against the Contract, prunes
   no-longer-exposed ones, and maintains the `Ready` condition from the producer readiness. Explicit deletion on release
   finalization (deterministic, in addition to ownerRef GC).
-- Watches: `Owns(Connection)` + `Watches(Connection|ClusterConnection)` mapped through the consumer store.
+- Consumer side, credentials: `handleConnectionSecrets` copies each Secret which is not already in the CONSUMER
+  namespace into it (name derived, consumers annotation, non-controller ownerReference when the copy shares the
+  namespace of its release, source and content-digest annotations), and drops the copies the release no longer consumes.
+  Run only once every connection is resolved, so the desired set is complete.
+- Watches: `Owns(Connection)` + `Watches(Connection|ClusterConnection)` mapped through the consumer store, plus
+  `Watches(Secret)` mapped either through the source-secret index (rotation) or the consumers of the copy (drift).
 - Templated `connectionRef` defaults are rendered against the Context in `HandleParameters` (empty rendering = not set).
 - The `render` CLI command resolves connections as well and dumps `exposes.yaml`.
+
+Connection controller ([internal/controller/connection_controller.go](internal/controller/connection_controller.go)):
+
+- One reconciler for both kinds (they share spec and status), fed by two controllers. `SecretValid` asserts that the
+  Secret of `secretRef` exists and carries the keys the Contract declares required; `Reachable` is the outcome of a TCP
+  probe of `host`/`port`, stamped with `status.lastProbeTime` and re-run on the requeue period.
+- It never writes `Ready`: on an exposed Connection that condition belongs to the release controller, and two writers on
+  a single condition would rewrite each other forever.
 
 Webhook ([internal/webhook/v1alpha1](internal/webhook/v1alpha1)):
 
@@ -111,7 +130,9 @@ Webhook ([internal/webhook/v1alpha1](internal/webhook/v1alpha1)):
   rendering time and pass through.
 
 Deployment artifacts: CRD manifests (`config/crd/bases`), samples (`config/samples`), RBAC markers, helm charts
-(`kubocd-ctrl` RBAC, `kubocd-wh` RBAC + ValidatingWebhookConfiguration entries).
+(`kubocd-crds` CRDs, `kubocd-ctrl` RBAC, `kubocd-wh` RBAC + ValidatingWebhookConfiguration entries). The CRDs have
+their own chart because Helm only applies a `crds/` directory on the first install, and because they cannot be plain
+templates of `kubocd-ctrl`, which carries resources of these very kinds (see CHANGELOG for the migration).
 
 ## Implementation choices
 
@@ -130,18 +151,32 @@ Post-review hardening (adversarial review pass):
 
 Ambiguous points resolved as follows (simplest option, documented):
 
-- **Lookup order without explicit namespace**: Connection in the release namespace first, then ClusterConnection. An
-  explicit `ref.namespace` skips the cluster fallback.
+- **Lookup order without explicit namespace**: Connection in the namespace of the Release OBJECT first (where the
+  deployer declares the wiring, whatever the target namespace of the deployment), then ClusterConnection. An explicit
+  `ref.namespace` skips the cluster fallback.
 - **Context schema dialect**: `schema.context` keeps the existing package dialect (with `properties:` wrappers),
   consistent with `schema.parameters`. The Context resource itself carries plain data
   (`platform.connections.oidc: keycloak`).
 - **Resolved object shape** substituted in the data model:
   `{name, namespace, contract, values: {...}, secret: {name, namespace}}`. `secret` is always present (empty name when
-  none), so templates can use `.secret.name` unconditionally. `secret.namespace` semantics: a consumer secretRef
-  override lives in the CONSUMER namespace, a namespaced Connection secret in the Connection namespace, and a
-  ClusterConnection secret where its `secretRef.namespace` says (that field is required on ClusterConnection and
-  forbidden on Connection, webhook-enforced). Integral numbers in values are normalized to int64 (no scientific notation
-  in templates).
+  none), so templates can use `.secret.name` unconditionally. `secret.namespace` is ALWAYS the CONSUMER namespace
+  (`spec.targetNamespace`, defaulted to the namespace of the Release object), because a Pod only mounts Secrets of its
+  own namespace: a consumer `secretRef` override is expected there, and anything else (Connection of another namespace,
+  ClusterConnection `secretRef.namespace`, or simply a release deploying outside of its own namespace) is propagated as
+  a local copy whose name is what `secret.name` carries. Integral numbers in values are normalized to int64 (no
+  scientific notation in templates).
+- **Ownership of the copies**: an ownerReference cannot cross namespaces, and a copy landing in the target namespace of
+  a release declared elsewhere would be collected as an orphan if it carried one. So the bookkeeping is the
+  `kubocd.kubotal.io/connection-secret-consumers` annotation (sorted `<namespace>/<name>` list), maintained on every
+  copy, and completed by a NON-controller ownerReference on the consuming release when the copy shares its namespace.
+  Several consumers, of several namespaces, may share a copy: it is deleted when the last of them lets it go. That
+  annotation is indexed (`connectionSecretConsumerIndex`), which is what lets both the reconcile path and the finalizer
+  ask for "the copies claiming this release" wherever they landed, and so collect a copy left in a FORMER target
+  namespace without walking every Secret of the cluster.
+- **A target namespace which does not exist yet is not an error**: with `spec.createNamespace`, that namespace is
+  created by the very HelmRelease the reconcile has not reached yet, so failing the copy there would deadlock the
+  release on something only its own continuation can produce. The copy is postponed, the reconcile goes on, and the
+  release is requeued until the namespace shows up.
 - **Connection names from exposes**: nameless expose -> `<release>`, named expose -> `<release>-<name>`. A single
   nameless expose is allowed.
 - **Fatal vs retryable**: resolution errors (unknown contract, non-conforming values, contract mismatch) are retried
@@ -149,8 +184,12 @@ Ambiguous points resolved as follows (simplest option, documented):
   Contract) the controller has no watch on. Missing/not-ready connections are not errors at all: gating + watch.
 - **Readiness of exposed Connections** is refreshed when the producer reconciliation reaches its end. If a producer
   degrades earlier in its pipeline (i.e WAIT_OCI), the Ready condition keeps its last value.
-- **Secret content is never read**: `Contract.spec.secret` is declarative documentation of the expected keys. No
-  validation of actual Secret data.
+- **Secret KEYS are checked, values are not interpreted**: `Contract.spec.secret` declares the expected keys, and the
+  connection controller verifies their presence (and copies the content around), but nothing ever looks at what a value
+  contains.
+- **`Reachable` does not gate consumption**: `ConnectionReady` is an explicit AND over `Ready` and `SecretValid` only.
+  A probe crossing the network is the flakiest signal of the model; making it gate would put every consumer release of
+  a busy cluster on hold at the first blip.
 - **connectionRef inside arrays** is rejected (not supported in v1).
 - **`.tool-versions` kubectl pin** bumped 1.34.0 -> 1.36.2: `make test` was failing on main (`verify-tool-versions`)
   since the k8s.io/\* deps moved to v0.36.

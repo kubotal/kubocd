@@ -24,6 +24,7 @@ import (
 	"kubocd/internal/kubopackage"
 	"kubocd/internal/misc"
 	"reflect"
+	"strings"
 
 	"github.com/go-logr/logr"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -191,7 +192,12 @@ func (r *ReleaseReconciler) applyExposedConnection(op *releaseOperation, desired
 	}
 	// ------------------------------------------------ Maintain the Ready condition
 	ready := phase == kv1alpha1.ReleasePhaseReady
-	neverConditioned := len(current.Status.Conditions) == 0
+	// Presence of the READY condition, not emptiness of the whole list: the
+	// connection controller writes its own conditions on the very same status,
+	// so a non-empty list is no proof that we ever published a readiness. And
+	// since an absent condition does not gate consumption, leaving it out would
+	// hand an undeployed producer over to its consumers.
+	neverConditioned := meta.FindStatusCondition(current.Status.Conditions, kv1alpha1.ConnectionConditionReady) == nil
 	if !ready && !neverConditioned && phase != kv1alpha1.ReleasePhaseError {
 		// Transient phase or suspension: preserve the last known state
 		return nil
@@ -285,4 +291,62 @@ func EnqueueConsumersOfConnection(store connections.ConsumerStore, logger logr.L
 		}
 		return requests
 	}
+}
+
+// EnqueueConsumersOfSecret returns a watch map function enqueuing the releases
+// impacted by a Secret event: the consumers of the connection this Secret
+// backs (a password rotation must reach their local copies), or, for a copy,
+// the releases it is kept alive for (an edited copy is put back in line).
+// The price is a cluster-wide Secret cache, where the controller kept none so
+// far: the watch cannot be narrowed, as a source Secret may sit in any
+// namespace and carries no marker of ours before we copy it. The filtering is
+// therefore done on the events (see ConnectionSecretPredicate), not on the
+// cache.
+func EnqueueConsumersOfSecret(store connections.ConsumerStore, logger logr.Logger) func(ctx context.Context, obj client.Object) []reconcile.Request {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if obj.GetLabels()[ConnectionSecretLabel] == ConnectionSecretLabelValue {
+			return connectionSecretCopyConsumers(obj)
+		}
+		key := connections.Key{Namespace: obj.GetNamespace(), Name: obj.GetName()}
+		consumers := store.GetSecretConsumers(key)
+		requests := make([]reconcile.Request, 0, len(consumers))
+		for _, consumer := range consumers {
+			requests = append(requests, reconcile.Request{NamespacedName: consumer})
+		}
+		if len(requests) > 0 {
+			logger.V(1).Info("connection secret event triggers consumer reconciliation", "secret", key.String(), "consumers", len(requests))
+		}
+		return requests
+	}
+}
+
+// connectionSecretCopyConsumers lists the releases to wake up on an event on a
+// COPY: the ones recorded in its consumers annotation, plus the owners of a
+// copy sharing the namespace of its release. The annotation is the only marker
+// left when the copy landed in the target namespace of a release declared
+// elsewhere, an ownerReference not crossing namespaces.
+func connectionSecretCopyConsumers(obj client.Object) []reconcile.Request {
+	requests := make([]reconcile.Request, 0, 1)
+	seen := make(map[types.NamespacedName]bool)
+	enqueue := func(key types.NamespacedName) {
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		requests = append(requests, reconcile.Request{NamespacedName: key})
+	}
+	for _, consumer := range connectionSecretConsumers(obj.GetAnnotations()) {
+		namespace, name, found := strings.Cut(consumer, "/")
+		if !found || namespace == "" || name == "" {
+			continue
+		}
+		enqueue(types.NamespacedName{Namespace: namespace, Name: name})
+	}
+	for _, owner := range obj.GetOwnerReferences() {
+		if owner.Kind != "Release" || !strings.HasPrefix(owner.APIVersion, kv1alpha1.GroupVersion.Group+"/") {
+			continue
+		}
+		enqueue(types.NamespacedName{Namespace: obj.GetNamespace(), Name: owner.Name})
+	}
+	return requests
 }

@@ -19,12 +19,15 @@ package controller
 import (
 	"fmt"
 	kubocdv1alpha1 "kubocd/api/v1alpha1"
+	"kubocd/internal/connections"
 
 	fluxv2 "github.com/fluxcd/helm-controller/api/v2"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
@@ -243,6 +246,12 @@ func createOidcConnection() {
 }
 
 func createRelease(name, repository string, parameters string, contexts ...string) {
+	createReleaseInTargetNamespace(name, repository, parameters, "", contexts...)
+}
+
+// createReleaseInTargetNamespace creates a release in the 'default' namespace,
+// deploying in targetNamespace (empty: where it is declared).
+func createReleaseInTargetNamespace(name, repository string, parameters string, targetNamespace string, contexts ...string) {
 	release := &kubocdv1alpha1.Release{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 		Spec: kubocdv1alpha1.ReleaseSpec{
@@ -250,6 +259,7 @@ func createRelease(name, repository string, parameters string, contexts ...strin
 				Repository: repository,
 				Tag:        testPackageTag,
 			},
+			TargetNamespace: targetNamespace,
 		},
 	}
 	if parameters != "" {
@@ -259,6 +269,14 @@ func createRelease(name, repository string, parameters string, contexts ...strin
 		release.Spec.Contexts = append(release.Spec.Contexts, kubocdv1alpha1.NamespacedName{Name: contextName})
 	}
 	Expect(k8sClient.Create(ctx, release)).To(Succeed())
+}
+
+// createProducerRelease creates the credentials Secret the pkga 'exposes'
+// stanza points at, then the release itself. Without that Secret the published
+// Connection has no valid credentials, and its consumers stay gated.
+func createProducerRelease(name string) {
+	createSecret("default", name+"-creds", map[string]string{"username": "u", "password": "p"})
+	createRelease(name, "test.local/packages/pkga", "")
 }
 
 func releasePhase(name string) func() kubocdv1alpha1.ReleasePhase {
@@ -305,6 +323,17 @@ func getConnection(name string) (*kubocdv1alpha1.Connection, error) {
 	return connection, err
 }
 
+// getSecret returns nil when the Secret is absent, so specs can wait on its
+// disappearance without juggling with the error.
+func getSecret(namespace string, name string) *corev1.Secret {
+	secret := &corev1.Secret{}
+	err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, secret)
+	if err != nil {
+		return nil
+	}
+	return secret
+}
+
 var _ = Describe("Connections model", func() {
 
 	BeforeEach(func() {
@@ -320,7 +349,7 @@ var _ = Describe("Connections model", func() {
 	Describe("Producer 'exposes' stanza", func() {
 
 		It("should create the Connection with rendered values, ownerReference and readiness, and GC it on release deletion", func() {
-			createRelease("prod1", "test.local/packages/pkga", "")
+			createProducerRelease("prod1")
 			defer deleteRelease("prod1")
 			Eventually(releasePhase("prod1"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 
@@ -389,7 +418,7 @@ var _ = Describe("Connections model", func() {
 		})
 
 		It("should substitute connectionRef parameters and declared context variables, keeping raw variables untouched", func() {
-			createRelease("prodx", "test.local/packages/pkga", "")
+			createProducerRelease("prodx")
 			defer deleteRelease("prodx")
 			Eventually(releasePhase("prodx"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 
@@ -409,7 +438,7 @@ var _ = Describe("Connections model", func() {
 		})
 
 		It("should honor the secretRef precedence (reference override wins over the Connection one)", func() {
-			createRelease("prody", "test.local/packages/pkga", "")
+			createProducerRelease("prody")
 			defer deleteRelease("prody")
 			Eventually(releasePhase("prody"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 
@@ -470,7 +499,7 @@ var _ = Describe("Connections model", func() {
 
 			By("deploying the producer, with its helm release held not-ready")
 			simulator.setHelmHold("default", "prodg-main", true)
-			createRelease("prodg", "test.local/packages/pkga", "")
+			createProducerRelease("prodg")
 			defer deleteRelease("prodg")
 
 			By("checking the connection exists but the consumer still waits (producer not READY)")
@@ -503,6 +532,35 @@ var _ = Describe("Connections model", func() {
 				}
 				return values["oidc"].(map[string]interface{})["issuerUri"]
 			}, "20s", "100ms").Should(Equal("https://kc2.example.com"))
+		})
+
+		It("should restore a lost Ready condition on a held producer, whatever the other conditions say", func() {
+			By("deploying the producer with its helm release held not-ready")
+			simulator.setHelmHold("default", "prodr-main", true)
+			createProducerRelease("prodr")
+			defer deleteRelease("prodr")
+			defer simulator.setHelmHold("default", "prodr-main", false)
+			Eventually(conditionStatusOf("prodr", kubocdv1alpha1.ConnectionConditionReady), "20s", "100ms").
+				Should(Equal(metav1.ConditionFalse))
+			Eventually(conditionStatusOf("prodr", kubocdv1alpha1.ConnectionConditionSecretValid), "20s", "100ms").
+				Should(Equal(metav1.ConditionTrue))
+
+			By("dropping the Ready condition, as a status write lost to the connection controller would")
+			connection, err := getConnection("prodr")
+			Expect(err).NotTo(HaveOccurred())
+			meta.RemoveStatusCondition(&connection.Status.Conditions, kubocdv1alpha1.ConnectionConditionReady)
+			Expect(connection.Status.Conditions).NotTo(BeEmpty(), "the connection controller conditions must remain")
+			Expect(k8sClient.Status().Update(ctx, connection)).To(Succeed())
+
+			By("checking the producer puts it back: an absent Ready no longer blocks, so leaving it out publishes an undeployed service")
+			Eventually(conditionStatusOf("prodr", kubocdv1alpha1.ConnectionConditionReady), "20s", "100ms").
+				Should(Equal(metav1.ConditionFalse))
+
+			By("checking a consumer of it stays gated")
+			createRelease("consr", "test.local/packages/pkgb", `{"metadataDb": {"ref": {"name": "prodr"}}}`, "ctx-full")
+			defer deleteRelease("consr")
+			Eventually(releasePhase("consr"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseWaitConnections))
+			Consistently(releasePhase("consr"), "3s", "200ms").Should(Equal(kubocdv1alpha1.ReleasePhaseWaitConnections))
 		})
 	})
 
@@ -554,9 +612,9 @@ var _ = Describe("Connections model", func() {
 		})
 
 		It("should publish one distinct Connection per release, consumable separately", func() {
-			createRelease("inst1", "test.local/packages/pkga", "")
+			createProducerRelease("inst1")
 			defer deleteRelease("inst1")
-			createRelease("inst2", "test.local/packages/pkga", "")
+			createProducerRelease("inst2")
 			defer deleteRelease("inst2")
 			Eventually(releasePhase("inst1"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 			Eventually(releasePhase("inst2"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
@@ -635,9 +693,11 @@ var _ = Describe("Exposed connections lifecycle (review fixes)", func() {
 		Eventually(releasePhase("prodsquat"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseError))
 	})
 
-	It("should consume a ClusterConnection, with its cluster-scoped secret namespace", func() {
+	It("should consume a ClusterConnection through a local copy of its secret", func() {
 		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
 		createOidcConnection()
+		createNamespace("platform-secrets")
+		createSecret("platform-secrets", "extdb-creds", map[string]string{"username": "corp", "password": "s3cr3t"})
 		clusterConn := &kubocdv1alpha1.ClusterConnection{
 			ObjectMeta: metav1.ObjectMeta{Name: "extdb-global"},
 			Spec: kubocdv1alpha1.ConnectionSpec{
@@ -655,15 +715,99 @@ var _ = Describe("Exposed connections lifecycle (review fixes)", func() {
 		defer deleteRelease("consccl")
 		Eventually(releasePhase("consccl"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 
+		copyName := connections.SecretCopyName(connections.Key{Name: "extdb-global"})
 		values, err := helmReleaseValues("consccl")
 		Expect(err).NotTo(HaveOccurred())
 		db := values["db"].(map[string]interface{})
 		Expect(db["host"]).To(Equal("db.corp.global"))
-		Expect(db["secretName"]).To(Equal("extdb-creds"))
-		Expect(db["secretNamespace"]).To(Equal("platform-secrets"),
-			"a ClusterConnection secret lives where its secretRef.namespace says")
+		Expect(db["secretName"]).To(Equal(copyName),
+			"a Pod only mounts Secrets of its own namespace: the consumer must get the copy")
+		Expect(db["secretNamespace"]).To(Equal("default"))
+
+		By("checking the copy carries the source content and is owned by the consumer")
+		copied := getSecret("default", copyName)
+		Expect(copied).NotTo(BeNil())
+		Expect(string(copied.Data["password"])).To(Equal("s3cr3t"))
+		Expect(copied.Annotations[ConnectionSecretSourceAnnotation]).To(Equal("platform-secrets/extdb-creds"))
+		Expect(copied.OwnerReferences).To(HaveLen(1))
+		Expect(copied.OwnerReferences[0].Name).To(Equal("consccl"))
+		Expect(copied.OwnerReferences[0].Kind).To(Equal("Release"))
+		hash := copied.Annotations[ConnectionSecretHashAnnotation]
+		Expect(hash).NotTo(BeEmpty())
+
+		By("rotating the source credentials: the copy must follow")
+		createSecret("platform-secrets", "extdb-creds", map[string]string{"username": "corp", "password": "rotated"})
+		Eventually(func() string {
+			rotated := getSecret("default", copyName)
+			if rotated == nil {
+				return ""
+			}
+			return string(rotated.Data["password"])
+		}, "20s", "200ms").Should(Equal("rotated"))
+		Expect(getSecret("default", copyName).Annotations[ConnectionSecretHashAnnotation]).NotTo(Equal(hash),
+			"the digest of the copied content must change with the content")
+
+		By("deleting the consumer: its copy must go with it")
+		deleteRelease("consccl")
+		Eventually(func() *corev1.Secret {
+			return getSecret("default", copyName)
+		}, "20s", "200ms").Should(BeNil())
+		Expect(getSecret("platform-secrets", "extdb-creds")).NotTo(BeNil(), "the SOURCE must never be touched")
 
 		_ = k8sClient.Delete(ctx, clusterConn)
+	})
+
+	It("should share one copy between two consumers and keep it until the last of them is gone", func() {
+		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
+		createOidcConnection()
+		createNamespace("platform-secrets")
+		createSecret("platform-secrets", "shared-creds", map[string]string{"username": "u", "password": "p"})
+		clusterConn := &kubocdv1alpha1.ClusterConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: "shared-global"},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  "database-server",
+				Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.shared.global", "port": 5432}`)},
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: "shared-creds", Namespace: "platform-secrets"},
+			},
+		}
+		err := k8sClient.Create(ctx, clusterConn)
+		if err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue())
+		}
+		defer func() { _ = k8sClient.Delete(ctx, clusterConn) }()
+
+		createRelease("cshare1", "test.local/packages/pkgb", `{"metadataDb": "shared-global"}`, "ctx-full")
+		defer deleteRelease("cshare1")
+		createRelease("cshare2", "test.local/packages/pkgb", `{"metadataDb": "shared-global"}`, "ctx-full")
+		defer deleteRelease("cshare2")
+		Eventually(releasePhase("cshare1"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+		Eventually(releasePhase("cshare2"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		copyName := connections.SecretCopyName(connections.Key{Name: "shared-global"})
+		Eventually(func() int {
+			copied := getSecret("default", copyName)
+			if copied == nil {
+				return 0
+			}
+			return len(copied.OwnerReferences)
+		}, "20s", "200ms").Should(Equal(2), "both consumers must own the single copy of their namespace")
+
+		By("deleting one consumer: the copy survives for the other one")
+		deleteRelease("cshare1")
+		Eventually(func() int {
+			copied := getSecret("default", copyName)
+			if copied == nil {
+				return 0
+			}
+			return len(copied.OwnerReferences)
+		}, "20s", "200ms").Should(Equal(1))
+		Expect(getSecret("default", copyName)).NotTo(BeNil())
+
+		By("deleting the last consumer: the copy goes")
+		deleteRelease("cshare2")
+		Eventually(func() *corev1.Secret {
+			return getSecret("default", copyName)
+		}, "20s", "200ms").Should(BeNil())
 	})
 
 	// Review fix: consumer transitions after first READY
@@ -715,5 +859,171 @@ var _ = Describe("Exposed connections lifecycle (review fixes)", func() {
 		createTestContracts()
 		Eventually(releasePhase("conslate"), "30s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 		_ = k8sClient.Delete(ctx, lateConn)
+	})
+})
+
+// ------------------------- Secret copies when the target namespace is elsewhere
+// The namespace of the Release object and the one its pods run in are two
+// distinct things as soon as spec.targetNamespace is set. A copy is only usable
+// in the second one.
+var _ = Describe("Connection secret copies in a target namespace", func() {
+
+	BeforeEach(func() {
+		createTestContracts()
+		registerTestPackage("test.local/packages/pkgb", consumerPackage)
+		createReadyContext("ctx-full", `{"platform": {"connections": {"oidc": "keycloak"}, "raw": "rawvalue"}}`)
+		createOidcConnection()
+		createNamespace("platform-secrets")
+	})
+
+	// createTargetClusterConnection publishes a ClusterConnection whose
+	// credentials live in 'platform-secrets', out of reach of any consumer pod.
+	createTargetClusterConnection := func(name string) *kubocdv1alpha1.ClusterConnection {
+		createSecret("platform-secrets", name+"-creds", map[string]string{"username": "u", "password": "p"})
+		clusterConn := &kubocdv1alpha1.ClusterConnection{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: kubocdv1alpha1.ConnectionSpec{
+				Contract:  "database-server",
+				Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.corp.global", "port": 5432}`)},
+				SecretRef: &kubocdv1alpha1.ConnectionSecretRef{Name: name + "-creds", Namespace: "platform-secrets"},
+			},
+		}
+		err := k8sClient.Create(ctx, clusterConn)
+		if err != nil {
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue())
+		}
+		return clusterConn
+	}
+
+	It("should copy the secret in the target namespace, where the pods can mount it", func() {
+		clusterConn := createTargetClusterConnection("tgtdb-global")
+		defer func() { _ = k8sClient.Delete(ctx, clusterConn) }()
+		createNamespace("consumer-alpha")
+
+		createReleaseInTargetNamespace("constgt", "test.local/packages/pkgb", `{"metadataDb": "tgtdb-global"}`, "consumer-alpha", "ctx-full")
+		defer deleteRelease("constgt")
+		Eventually(releasePhase("constgt"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		copyName := connections.SecretCopyName(connections.Key{Name: "tgtdb-global"})
+		values, err := helmReleaseValues("constgt")
+		Expect(err).NotTo(HaveOccurred())
+		db := values["db"].(map[string]interface{})
+		Expect(db["secretName"]).To(Equal(copyName))
+		Expect(db["secretNamespace"]).To(Equal("consumer-alpha"),
+			"secret.namespace must be the namespace the workload runs in")
+
+		By("checking the copy is in the target namespace, and nowhere else")
+		copied := getSecret("consumer-alpha", copyName)
+		Expect(copied).NotTo(BeNil(), "the copy must land where the pods are")
+		Expect(string(copied.Data["password"])).To(Equal("p"))
+		Expect(getSecret("default", copyName)).To(BeNil(),
+			"a copy next to the Release object would be mounted by nobody")
+
+		By("checking the bookkeeping replacing the ownerReference across namespaces")
+		Expect(copied.OwnerReferences).To(BeEmpty(),
+			"an ownerReference does not cross namespaces: it would make the copy an orphan")
+		Expect(copied.Annotations[ConnectionSecretConsumersAnnotation]).To(Equal("default/constgt"))
+
+		By("deleting the consumer: its copy must go with it")
+		deleteRelease("constgt")
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-alpha", copyName)
+		}, "20s", "200ms").Should(BeNil())
+		Expect(getSecret("platform-secrets", "tgtdb-global-creds")).NotTo(BeNil(), "the SOURCE must never be touched")
+	})
+
+	It("should share the copy of a target namespace and drop it with the last consumer", func() {
+		clusterConn := createTargetClusterConnection("shrdb-global")
+		defer func() { _ = k8sClient.Delete(ctx, clusterConn) }()
+		createNamespace("consumer-beta")
+
+		createReleaseInTargetNamespace("ctshare1", "test.local/packages/pkgb", `{"metadataDb": "shrdb-global"}`, "consumer-beta", "ctx-full")
+		defer deleteRelease("ctshare1")
+		createReleaseInTargetNamespace("ctshare2", "test.local/packages/pkgb", `{"metadataDb": "shrdb-global"}`, "consumer-beta", "ctx-full")
+		defer deleteRelease("ctshare2")
+		Eventually(releasePhase("ctshare1"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+		Eventually(releasePhase("ctshare2"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		copyName := connections.SecretCopyName(connections.Key{Name: "shrdb-global"})
+		consumersOfCopy := func() string {
+			copied := getSecret("consumer-beta", copyName)
+			if copied == nil {
+				return ""
+			}
+			return copied.Annotations[ConnectionSecretConsumersAnnotation]
+		}
+		Eventually(consumersOfCopy, "20s", "200ms").Should(Equal("default/ctshare1,default/ctshare2"),
+			"both consumers must be recorded on the single copy of their target namespace")
+
+		By("deleting one consumer: the copy survives for the other one")
+		deleteRelease("ctshare1")
+		Eventually(consumersOfCopy, "20s", "200ms").Should(Equal("default/ctshare2"))
+		Expect(getSecret("consumer-beta", copyName)).NotTo(BeNil())
+
+		By("deleting the last consumer: the copy goes")
+		deleteRelease("ctshare2")
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-beta", copyName)
+		}, "20s", "200ms").Should(BeNil())
+	})
+
+	It("should move the copy when the target namespace changes, leaving no credentials behind", func() {
+		clusterConn := createTargetClusterConnection("movdb-global")
+		defer func() { _ = k8sClient.Delete(ctx, clusterConn) }()
+		createNamespace("consumer-from")
+		createNamespace("consumer-to")
+
+		createReleaseInTargetNamespace("consmov", "test.local/packages/pkgb", `{"metadataDb": "movdb-global"}`, "consumer-from", "ctx-full")
+		defer deleteRelease("consmov")
+		Eventually(releasePhase("consmov"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
+
+		copyName := connections.SecretCopyName(connections.Key{Name: "movdb-global"})
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-from", copyName)
+		}, "20s", "200ms").ShouldNot(BeNil())
+
+		By("moving the release to another target namespace")
+		release := &kubocdv1alpha1.Release{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "consmov", Namespace: "default"}, release)).To(Succeed())
+		release.Spec.TargetNamespace = "consumer-to"
+		Expect(k8sClient.Update(ctx, release)).To(Succeed())
+
+		By("checking the copy follows the pods")
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-to", copyName)
+		}, "20s", "200ms").ShouldNot(BeNil())
+
+		By("checking nothing is left in the former one: these are corporate credentials")
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-from", copyName)
+		}, "20s", "200ms").Should(BeNil(),
+			"a copy left in the former target namespace is a credentials leak nobody watches anymore")
+	})
+
+	It("should not deadlock when the target namespace does not exist yet", func() {
+		// createNamespace: true has the HelmRelease create the target namespace.
+		// The copy is attempted BEFORE that HelmRelease exists, so refusing to
+		// go further until the namespace is there is a deadlock: the namespace
+		// is precisely what the HelmRelease we are not creating would create.
+		clusterConn := createTargetClusterConnection("latedb-global")
+		defer func() { _ = k8sClient.Delete(ctx, clusterConn) }()
+
+		createReleaseInTargetNamespace("conslate", "test.local/packages/pkgb", `{"metadataDb": "latedb-global"}`, "consumer-late", "ctx-full")
+		defer deleteRelease("conslate")
+
+		By("checking the release still deploys, so its namespace can come to exist")
+		Eventually(func() error {
+			_, err := helmReleaseValues("conslate")
+			return err
+		}, "20s", "200ms").Should(Succeed(), "the HelmRelease is what creates the missing namespace")
+		Consistently(releasePhase("conslate"), "3s", "200ms").ShouldNot(Equal(kubocdv1alpha1.ReleasePhaseError))
+
+		By("creating the namespace, as the helm install would: the copy must land")
+		createNamespace("consumer-late")
+		copyName := connections.SecretCopyName(connections.Key{Name: "latedb-global"})
+		Eventually(func() *corev1.Secret {
+			return getSecret("consumer-late", copyName)
+		}, "40s", "200ms").ShouldNot(BeNil(), "the copy must be retried once its namespace exists")
+		Eventually(releasePhase("conslate"), "20s", "100ms").Should(Equal(kubocdv1alpha1.ReleasePhaseReady))
 	})
 })

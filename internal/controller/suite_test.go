@@ -37,6 +37,7 @@ import (
 	"github.com/fluxcd/pkg/http/fetch"
 	"github.com/fluxcd/pkg/tar"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -69,6 +70,7 @@ var (
 	artifactDir   string
 	serverRoot    string
 	consumerStore connections.ConsumerStore
+	dialer        *stubDialer
 )
 
 func TestControllers(t *testing.T) {
@@ -156,6 +158,11 @@ var _ = BeforeSuite(func() {
 	}
 
 	findConsumers := EnqueueConsumersOfConnection(consumerStore, testLogger.WithName("connectionWatch"))
+	findSecretConsumers := EnqueueConsumersOfSecret(consumerStore, testLogger.WithName("connectionSecretWatch"))
+
+	// Same wiring as the controller command: the pruning of the connection
+	// secret copies reads this index.
+	Expect(IndexConnectionSecretConsumers(ctx, k8sManager.GetFieldIndexer())).To(Succeed())
 
 	// Same wiring as the controller command: reconcile-all on Contract events
 	findAllReleases := func(watchCtx context.Context, obj client.Object) []reconcile.Request {
@@ -181,8 +188,31 @@ var _ = BeforeSuite(func() {
 		Owns(&kubocdv1alpha1.Connection{}, builder.WithPredicates(ConnectionChangePredicate())).
 		Watches(&kubocdv1alpha1.Connection{}, handler.EnqueueRequestsFromMapFunc(findConsumers), builder.WithPredicates(ConnectionChangePredicate())).
 		Watches(&kubocdv1alpha1.ClusterConnection{}, handler.EnqueueRequestsFromMapFunc(findConsumers), builder.WithPredicates(ConnectionChangePredicate())).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(findSecretConsumers), builder.WithPredicates(ConnectionSecretPredicate())).
 		Watches(&kubocdv1alpha1.Contract{}, handler.EnqueueRequestsFromMapFunc(findAllReleases)).
 		Complete(releaseReconciler)
+	Expect(err).NotTo(HaveOccurred())
+
+	// Same wiring as the controller command: one reconciler for both connection
+	// kinds. The probe period is shortened, some specs wait for a re-probe.
+	dialer = newStubDialer()
+	connectionReconciler := &ConnectionReconciler{
+		Client:        k8sManager.GetClient(),
+		EventRecorder: k8sManager.GetEventRecorderFor("connection"),
+		Logger:        testLogger.WithName("ConnectionReconciler"),
+		ProbeTimeout:  time.Second,
+		ProbeInterval: 2 * time.Second,
+		DialContext:   dialer.dial,
+	}
+	err = ctrl.NewControllerManagedBy(k8sManager).
+		For(&kubocdv1alpha1.Connection{}, builder.WithPredicates(ConnectionSpecPredicate())).
+		Named("kubocd-connection").
+		Complete(connectionReconciler)
+	Expect(err).NotTo(HaveOccurred())
+	err = ctrl.NewControllerManagedBy(k8sManager).
+		For(&kubocdv1alpha1.ClusterConnection{}, builder.WithPredicates(ConnectionSpecPredicate())).
+		Named("kubocd-clusterconnection").
+		Complete(connectionReconciler)
 	Expect(err).NotTo(HaveOccurred())
 
 	contextReconciler := &ContextReconciler{

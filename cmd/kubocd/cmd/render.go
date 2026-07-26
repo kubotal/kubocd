@@ -278,7 +278,7 @@ var renderCmd = &cobra.Command{
 			}
 			cmn.Dump(output, "parameters.yaml", parameters)
 			// ------------------------------------------------------------------- Resolve connections
-			resolution, err := connections.ResolveForRelease(context.Background(), k8sClient, release.Namespace,
+			resolution, err := connections.ResolveForRelease(context.Background(), k8sClient, connections.ScopeOf(release),
 				pkgContainer, kcontext, parameters)
 			if err != nil {
 				return fmt.Errorf("could not resolve connections: %w", err)

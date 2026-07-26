@@ -69,10 +69,24 @@ rules:
       - releases/status
       - contexts/status
       - connections/status
+      - clusterconnections/status
     verbs:
       - get
       - patch
       - update
+  # The credentials of a connection are copied in the namespace of each consumer
+  # release: a Pod only mounts Secrets of its own namespace.
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - delete
   - apiGroups:
       - source.toolkit.fluxcd.io
     resources:

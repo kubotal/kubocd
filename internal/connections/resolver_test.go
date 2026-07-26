@@ -84,13 +84,19 @@ func newFakeClient(t *testing.T, objects ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objects...).Build()
 }
 
+// sameNamespaceScope is the scope of a release deploying where it is declared,
+// which is the case of every release with no spec.targetNamespace.
+func sameNamespaceScope(namespace string) Scope {
+	return Scope{ReleaseNamespace: namespace, ConsumerNamespace: namespace}
+}
+
 var dbParamRefs = map[string]kuboschema.ConnectionRefInfo{
 	"metadataDb": {Path: "metadataDb", Contract: "database-server", Required: true},
 }
 
 func TestResolveParameterRef(t *testing.T) {
 	c := newFakeClient(t, databaseContract(), pgConnection(nil))
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
 			"ref": map[string]interface{}{"name": "cnpg-postgresql"},
@@ -121,7 +127,7 @@ func TestResolveParameterRef(t *testing.T) {
 
 func TestResolveSecretRefPrecedence(t *testing.T) {
 	c := newFakeClient(t, databaseContract(), pgConnection(nil))
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
 			"ref":       map[string]interface{}{"name": "cnpg-postgresql"},
@@ -139,7 +145,7 @@ func TestResolveSecretRefPrecedence(t *testing.T) {
 
 func TestResolveByNameString(t *testing.T) {
 	c := newFakeClient(t, databaseContract(), pgConnection(nil))
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -161,7 +167,7 @@ func TestResolveFallbackToClusterConnection(t *testing.T) {
 		},
 	}
 	c := newFakeClient(t, databaseContract(), clusterConn)
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -179,7 +185,7 @@ func TestResolveFallbackToClusterConnection(t *testing.T) {
 
 func TestResolveMissingConnectionGates(t *testing.T) {
 	c := newFakeClient(t, databaseContract())
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -207,7 +213,7 @@ func TestResolveNotReadyConnectionGates(t *testing.T) {
 		LastTransitionTime: metav1.Now(),
 	}}
 	c := newFakeClient(t, databaseContract(), pgConnection(notReady))
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -224,7 +230,7 @@ func TestResolveContractMismatch(t *testing.T) {
 	refs := map[string]kuboschema.ConnectionRefInfo{
 		"metadataDb": {Path: "metadataDb", Contract: "oidc", Required: true},
 	}
-	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(refs, nil),
+	_, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(refs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -235,7 +241,7 @@ func TestResolveContractMismatch(t *testing.T) {
 
 func TestResolveUnknownContract(t *testing.T) {
 	c := newFakeClient(t, pgConnection(nil)) // no Contract resource
-	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	_, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -248,7 +254,7 @@ func TestResolveNonConformingValues(t *testing.T) {
 	badConn := pgConnection(nil)
 	badConn.Spec.Values = &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql"}`)} // missing host, port
 	c := newFakeClient(t, databaseContract(), badConn)
-	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(dbParamRefs, nil),
+	_, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
 	)
@@ -277,7 +283,7 @@ func TestResolveContextVariable(t *testing.T) {
 		},
 	}
 	// The release lives in 'infra', where the connection is
-	resolution, err := ResolveForRelease(context.Background(), c, "infra", pckWithRefs(nil, contextRefs),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("infra"), pckWithRefs(nil, contextRefs),
 		kcontext, map[string]interface{}{})
 	if err != nil {
 		t.Fatalf("ResolveForRelease failed: %v", err)
@@ -301,7 +307,7 @@ func TestResolveContextVariableRequiredAbsent(t *testing.T) {
 	contextRefs := map[string]kuboschema.ConnectionRefInfo{
 		"platform.connections.oidc": {Path: "platform.connections.oidc", Contract: "oidc", Required: true},
 	}
-	_, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(nil, contextRefs),
+	_, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(nil, contextRefs),
 		map[string]interface{}{}, map[string]interface{}{})
 	if err == nil || !strings.Contains(err.Error(), "required") {
 		t.Fatalf("expected a required error, got %v", err)
@@ -313,7 +319,7 @@ func TestResolveContextVariableOptionalAbsent(t *testing.T) {
 	contextRefs := map[string]kuboschema.ConnectionRefInfo{
 		"platform.connections.monitoring": {Path: "platform.connections.monitoring", Contract: "prometheus"},
 	}
-	resolution, err := ResolveForRelease(context.Background(), c, "default", pckWithRefs(nil, contextRefs),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(nil, contextRefs),
 		map[string]interface{}{}, map[string]interface{}{})
 	if err != nil {
 		t.Fatalf("ResolveForRelease failed: %v", err)
@@ -353,7 +359,7 @@ func TestResolveSecretNamespaceSemantics(t *testing.T) {
 	conn := pgConnection(nil)
 	conn.Namespace = "infra"
 	c := newFakeClient(t, databaseContract(), conn)
-	resolution, err := ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("apps"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
 			"ref":       map[string]interface{}{"name": "cnpg-postgresql", "namespace": "infra"},
@@ -367,8 +373,12 @@ func TestResolveSecretNamespaceSemantics(t *testing.T) {
 	if secret["name"] != "my-own-creds" || secret["namespace"] != "apps" {
 		t.Errorf("a consumer override lives in the CONSUMER namespace, got %v", secret)
 	}
-	// Without override: the connection secret lives in the connection namespace
-	resolution, err = ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+	if len(resolution.SecretCopies) != 0 {
+		t.Errorf("an override already belongs to the consumer, nothing to copy: %v", resolution.SecretCopies)
+	}
+	// Without override: the connection secret is in another namespace, so the
+	// consumer gets the local copy of it
+	resolution, err = ResolveForRelease(context.Background(), c, sameNamespaceScope("apps"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": map[string]interface{}{
 			"ref": map[string]interface{}{"name": "cnpg-postgresql", "namespace": "infra"},
@@ -377,13 +387,39 @@ func TestResolveSecretNamespaceSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveForRelease failed: %v", err)
 	}
+	expectedName := SecretCopyName(Key{Namespace: "infra", Name: "cnpg-postgresql"})
 	secret = resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
-	if secret["name"] != "pg-creds" || secret["namespace"] != "infra" {
-		t.Errorf("a connection secret lives in the connection namespace, got %v", secret)
+	if secret["name"] != expectedName || secret["namespace"] != "apps" {
+		t.Errorf("a cross-namespace secret must be handed out as a local copy, got %v", secret)
+	}
+	if len(resolution.SecretCopies) != 1 {
+		t.Fatalf("expected 1 secret copy, got %v", resolution.SecretCopies)
+	}
+	copy := resolution.SecretCopies[0]
+	if copy.SourceName != "pg-creds" || copy.SourceNamespace != "infra" || copy.LocalName != expectedName {
+		t.Errorf("bad copy descriptor: %+v", copy)
 	}
 }
 
-func TestResolveClusterConnectionSecretNamespace(t *testing.T) {
+func TestResolveSameNamespaceSecretIsNotCopied(t *testing.T) {
+	c := newFakeClient(t, databaseContract(), pgConnection(nil))
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("default"), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != "pg-creds" || secret["namespace"] != "default" {
+		t.Errorf("a secret already in the consumer namespace must be used as-is, got %v", secret)
+	}
+	if len(resolution.SecretCopies) != 0 {
+		t.Errorf("nothing to copy inside a single namespace, got %v", resolution.SecretCopies)
+	}
+}
+
+func TestResolveClusterConnectionSecretIsCopiedLocally(t *testing.T) {
 	clusterConn := &kv1alpha1.ClusterConnection{
 		ObjectMeta: metav1.ObjectMeta{Name: "corp-db"},
 		Spec: kv1alpha1.ConnectionSpec{
@@ -401,7 +437,7 @@ func TestResolveClusterConnectionSecretNamespace(t *testing.T) {
 		"dbName": {"type": "string"}
 	}`)}
 	c := newFakeClient(t, contract, clusterConn)
-	resolution, err := ResolveForRelease(context.Background(), c, "apps", pckWithRefs(dbParamRefs, nil),
+	resolution, err := ResolveForRelease(context.Background(), c, sameNamespaceScope("apps"), pckWithRefs(dbParamRefs, nil),
 		map[string]interface{}{},
 		map[string]interface{}{"metadataDb": "corp-db"},
 	)
@@ -409,7 +445,185 @@ func TestResolveClusterConnectionSecretNamespace(t *testing.T) {
 		t.Fatalf("ResolveForRelease failed: %v", err)
 	}
 	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
-	if secret["name"] != "corp-db-creds" || secret["namespace"] != "platform-secrets" {
-		t.Errorf("a ClusterConnection secret lives where its secretRef.namespace says, got %v", secret)
+	expectedName := SecretCopyName(Key{Name: "corp-db"})
+	if secret["name"] != expectedName || secret["namespace"] != "apps" {
+		t.Errorf("a ClusterConnection secret must be copied in the consumer namespace, got %v", secret)
+	}
+	if len(resolution.SecretCopies) != 1 {
+		t.Fatalf("expected 1 secret copy, got %v", resolution.SecretCopies)
+	}
+	if resolution.SecretCopies[0].SourceNamespace != "platform-secrets" {
+		t.Errorf("the copy must come from the secretRef namespace: %+v", resolution.SecretCopies[0])
+	}
+	keys := resolution.SecretSourceKeys()
+	if len(keys) != 1 || keys[0] != (Key{Namespace: "platform-secrets", Name: "corp-db-creds"}) {
+		t.Errorf("the SOURCE secret must be watched, got %v", keys)
+	}
+}
+
+func TestSecretCopyNameIsStableAndDisambiguated(t *testing.T) {
+	namespaced := Key{Namespace: "infra", Name: "postgres"}
+	first, second := SecretCopyName(namespaced), SecretCopyName(namespaced)
+	if first != second {
+		t.Fatalf("the copy name must be derived, not drawn: %s != %s", first, second)
+	}
+	if SecretCopyName(namespaced) == SecretCopyName(Key{Namespace: "other", Name: "postgres"}) {
+		t.Errorf("two connections sharing a name in distinct namespaces must not share a copy")
+	}
+	if SecretCopyName(namespaced) == SecretCopyName(Key{Name: "postgres"}) {
+		t.Errorf("a namespaced connection and a cluster one must not share a copy")
+	}
+	long := Key{Name: strings.Repeat("a", 253)}
+	if len(SecretCopyName(long)) > 253 {
+		t.Errorf("the copy name must stay a valid resource name, got %d characters", len(SecretCopyName(long)))
+	}
+}
+
+// ---------------------------------------------------------------- targetNamespace
+// The namespace of the Release OBJECT and the one its workloads land in are two
+// different things as soon as spec.targetNamespace is set. The first one is
+// where a namespaced Connection is looked up, the second one the only place a
+// Secret copy is mountable.
+
+func TestScopeOfSeparatesTheTwoNamespaces(t *testing.T) {
+	release := &kv1alpha1.Release{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-probe", Namespace: "kubocd-system"},
+		Spec:       kv1alpha1.ReleaseSpec{TargetNamespace: "demo-consumer"},
+	}
+	scope := ScopeOf(release)
+	if scope.ReleaseNamespace != "kubocd-system" || scope.ConsumerNamespace != "demo-consumer" {
+		t.Errorf("bad scope: %+v", scope)
+	}
+	release.Spec.TargetNamespace = ""
+	scope = ScopeOf(release)
+	if scope.ReleaseNamespace != "kubocd-system" || scope.ConsumerNamespace != "kubocd-system" {
+		t.Errorf("an unset targetNamespace deploys where the release is declared: %+v", scope)
+	}
+}
+
+// crossNamespaceScope is the scope of a release declared in one namespace and
+// deploying in another one.
+func crossNamespaceScope() Scope {
+	return Scope{ReleaseNamespace: "kubocd-system", ConsumerNamespace: "demo-consumer"}
+}
+
+func corpClusterConnection() *kv1alpha1.ClusterConnection {
+	return &kv1alpha1.ClusterConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-postgres"},
+		Spec: kv1alpha1.ConnectionSpec{
+			Contract:  "database-server",
+			Values:    &apiextensionsv1.JSON{Raw: []byte(`{"engine": "postgresql", "host": "db.corp", "port": 5432}`)},
+			SecretRef: &kv1alpha1.ConnectionSecretRef{Name: "corp-db-creds", Namespace: "platform-secrets"},
+		},
+	}
+}
+
+func TestResolveCopiesTheSecretInTheTargetNamespace(t *testing.T) {
+	c := newFakeClient(t, databaseContract(), corpClusterConnection())
+	resolution, err := ResolveForRelease(context.Background(), c, crossNamespaceScope(), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "corp-postgres"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	if len(resolution.SecretCopies) != 1 {
+		t.Fatalf("expected 1 secret copy, got %v", resolution.SecretCopies)
+	}
+	copied := resolution.SecretCopies[0]
+	if copied.LocalNamespace != "demo-consumer" {
+		t.Errorf("the copy must land where the PODS run, got namespace %q", copied.LocalNamespace)
+	}
+	if copied.SourceNamespace != "platform-secrets" || copied.SourceName != "corp-db-creds" {
+		t.Errorf("bad copy source: %+v", copied)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != copied.LocalName || secret["namespace"] != "demo-consumer" {
+		t.Errorf("secret.namespace must be the one the workload runs in, got %v", secret)
+	}
+}
+
+func TestResolveLooksUpTheConnectionInTheReleaseNamespace(t *testing.T) {
+	// Same connection name, declared in the CONSUMER namespace only: a release
+	// declares its wiring next to itself, so this one is out of reach.
+	elsewhere := pgConnection(nil)
+	elsewhere.Namespace = "demo-consumer"
+	c := newFakeClient(t, databaseContract(), elsewhere)
+	resolution, err := ResolveForRelease(context.Background(), c, crossNamespaceScope(), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	if len(resolution.Waiting) != 1 || resolution.Waiting[0] != "kubocd-system:cnpg-postgresql" {
+		t.Fatalf("the lookup must stay in the namespace of the Release object, got %v", resolution.Waiting)
+	}
+	// And the very same connection, declared next to the release, resolves
+	declared := pgConnection(nil)
+	declared.Namespace = "kubocd-system"
+	c = newFakeClient(t, databaseContract(), declared)
+	resolution, err = ResolveForRelease(context.Background(), c, crossNamespaceScope(), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	if len(resolution.Waiting) != 0 {
+		t.Fatalf("expected no waiting, got %v", resolution.Waiting)
+	}
+	if resolution.Parameters["metadataDb"].(map[string]interface{})["namespace"] != "kubocd-system" {
+		t.Errorf("bad resolved connection: %v", resolution.Parameters["metadataDb"])
+	}
+}
+
+func TestResolveCopiesEvenASecretOfTheReleaseNamespace(t *testing.T) {
+	// The connection AND its secret sit next to the Release object, but the pods
+	// run elsewhere: they still need a copy of their own.
+	declared := pgConnection(nil)
+	declared.Namespace = "kubocd-system"
+	c := newFakeClient(t, databaseContract(), declared)
+	resolution, err := ResolveForRelease(context.Background(), c, crossNamespaceScope(), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": "cnpg-postgresql"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	if len(resolution.SecretCopies) != 1 {
+		t.Fatalf("expected 1 secret copy, got %v", resolution.SecretCopies)
+	}
+	copied := resolution.SecretCopies[0]
+	if copied.SourceNamespace != "kubocd-system" || copied.SourceName != "pg-creds" {
+		t.Errorf("bad copy source: %+v", copied)
+	}
+	if copied.LocalNamespace != "demo-consumer" {
+		t.Errorf("the copy must land where the pods run, got namespace %q", copied.LocalNamespace)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != copied.LocalName || secret["namespace"] != "demo-consumer" {
+		t.Errorf("bad secret: %v", secret)
+	}
+}
+
+func TestResolveSecretOverrideLivesInTheTargetNamespace(t *testing.T) {
+	c := newFakeClient(t, databaseContract(), corpClusterConnection())
+	resolution, err := ResolveForRelease(context.Background(), c, crossNamespaceScope(), pckWithRefs(dbParamRefs, nil),
+		map[string]interface{}{},
+		map[string]interface{}{"metadataDb": map[string]interface{}{
+			"ref":       map[string]interface{}{"name": "corp-postgres"},
+			"secretRef": map[string]interface{}{"name": "my-own-creds"},
+		}},
+	)
+	if err != nil {
+		t.Fatalf("ResolveForRelease failed: %v", err)
+	}
+	secret := resolution.Parameters["metadataDb"].(map[string]interface{})["secret"].(map[string]interface{})
+	if secret["name"] != "my-own-creds" || secret["namespace"] != "demo-consumer" {
+		t.Errorf("an override is mounted by the pods, so it lives in the target namespace, got %v", secret)
+	}
+	if len(resolution.SecretCopies) != 0 {
+		t.Errorf("an override already belongs to the consumer, nothing to copy: %v", resolution.SecretCopies)
 	}
 }

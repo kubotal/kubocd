@@ -38,6 +38,36 @@ type Key struct {
 	Name      string
 }
 
+// Scope carries the TWO namespaces of a release, which are distinct as soon as
+// spec.targetNamespace differs from the namespace of the Release object:
+//   - ReleaseNamespace holds the Release object, and the resources its author
+//     declares next to it. This is where a namespaced Connection is looked up.
+//   - ConsumerNamespace is where Helm deploys the workloads, so where the Pods
+//     run. This is the only namespace where copying a Secret serves a purpose,
+//     as a Pod mounts the Secrets of its OWN namespace only.
+//
+// Confusing the two hands the consumer a Secret name it cannot mount.
+type Scope struct {
+	ReleaseNamespace  string
+	ConsumerNamespace string
+}
+
+// ScopeOf derives the scope of a release. spec.targetNamespace is optional:
+// GroomRelease defaults it to the namespace of the object, but it is a plain
+// optional field of the CRD, and the deletion path runs before any grooming.
+// An empty value therefore falls back to the namespace of the Release object,
+// which is where the modules deploy in that case.
+func ScopeOf(release *kv1alpha1.Release) Scope {
+	scope := Scope{
+		ReleaseNamespace:  release.Namespace,
+		ConsumerNamespace: release.Spec.TargetNamespace,
+	}
+	if scope.ConsumerNamespace == "" {
+		scope.ConsumerNamespace = release.Namespace
+	}
+	return scope
+}
+
 func (k Key) String() string {
 	if k.Namespace == "" {
 		return "cluster:" + k.Name
@@ -61,6 +91,9 @@ type ReleaseResolution struct {
 	// WatchKeys lists every Connection/ClusterConnection of interest for this
 	// release (resolved or awaited), for consumer re-reconciliation.
 	WatchKeys []Key
+	// SecretCopies lists the Secrets to replicate in the CONSUMER namespace to
+	// make the resolved connections actually mountable.
+	SecretCopies []SecretCopy
 }
 
 // target is a fetched Connection or ClusterConnection, normalized.
@@ -110,35 +143,37 @@ func parseRefValue(value interface{}) (*refValue, error) {
 // It returns fatal errors (bad reference, unknown contract, values not
 // conforming) as error. Missing or not-ready targets are NOT errors: they are
 // reported in Waiting, and the release is expected to be gated.
-func ResolveForRelease(ctx context.Context, c client.Client, releaseNamespace string, pckContainer *kubopackage.PckContainer, kcontext map[string]interface{}, parameters map[string]interface{}) (*ReleaseResolution, error) {
+func ResolveForRelease(ctx context.Context, c client.Client, scope Scope, pckContainer *kubopackage.PckContainer, kcontext map[string]interface{}, parameters map[string]interface{}) (*ReleaseResolution, error) {
 	if len(pckContainer.ParameterConnectionRefs) == 0 && len(pckContainer.ContextConnectionRefs) == 0 {
 		// Fast path: nothing to resolve, nothing will be substituted, no need
 		// to deep-copy the whole parameters/context trees.
 		return &ReleaseResolution{
-			Parameters: parameters,
-			Context:    kcontext,
-			Waiting:    make([]string, 0),
-			WatchKeys:  make([]Key, 0),
+			Parameters:   parameters,
+			Context:      kcontext,
+			Waiting:      make([]string, 0),
+			WatchKeys:    make([]Key, 0),
+			SecretCopies: make([]SecretCopy, 0),
 		}, nil
 	}
 	resolution := &ReleaseResolution{
-		Parameters: misc.DeepCopyMap(parameters),
-		Context:    misc.DeepCopyMap(kcontext),
-		Waiting:    make([]string, 0),
-		WatchKeys:  make([]Key, 0),
+		Parameters:   misc.DeepCopyMap(parameters),
+		Context:      misc.DeepCopyMap(kcontext),
+		Waiting:      make([]string, 0),
+		WatchKeys:    make([]Key, 0),
+		SecretCopies: make([]SecretCopy, 0),
 	}
-	err := resolveRefs(ctx, c, releaseNamespace, pckContainer.ParameterConnectionRefs, resolution.Parameters, "parameter", resolution)
+	err := resolveRefs(ctx, c, scope, pckContainer.ParameterConnectionRefs, resolution.Parameters, "parameter", resolution)
 	if err != nil {
 		return nil, err
 	}
-	err = resolveRefs(ctx, c, releaseNamespace, pckContainer.ContextConnectionRefs, resolution.Context, "context variable", resolution)
+	err = resolveRefs(ctx, c, scope, pckContainer.ContextConnectionRefs, resolution.Context, "context variable", resolution)
 	if err != nil {
 		return nil, err
 	}
 	return resolution, nil
 }
 
-func resolveRefs(ctx context.Context, c client.Client, releaseNamespace string, refs map[string]kuboschema.ConnectionRefInfo, data map[string]interface{}, what string, resolution *ReleaseResolution) error {
+func resolveRefs(ctx context.Context, c client.Client, scope Scope, refs map[string]kuboschema.ConnectionRefInfo, data map[string]interface{}, what string, resolution *ReleaseResolution) error {
 	// Sort paths for deterministic processing and reporting
 	paths := make([]string, 0, len(refs))
 	for path := range refs {
@@ -158,7 +193,7 @@ func resolveRefs(ctx context.Context, c client.Client, releaseNamespace string, 
 		if err != nil {
 			return fmt.Errorf("%s '%s': invalid connection reference: %w", what, path, err)
 		}
-		object, waitKeys, err := resolveRef(ctx, c, releaseNamespace, ref, info.Contract)
+		object, waitKeys, err := resolveRef(ctx, c, scope, ref, info.Contract, resolution)
 		if err != nil {
 			return fmt.Errorf("%s '%s': %w", what, path, err)
 		}
@@ -178,8 +213,8 @@ func resolveRefs(ctx context.Context, c client.Client, releaseNamespace string, 
 // resolveRef resolves a single parsed reference.
 // Returns (nil, candidates, nil) when the target is missing or not ready:
 // the caller must gate the release and watch the candidate keys.
-func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, ref *refValue, wantContract string) (map[string]interface{}, []Key, error) {
-	tgt, candidates, err := fetchTarget(ctx, c, releaseNamespace, ref)
+func resolveRef(ctx context.Context, c client.Client, scope Scope, ref *refValue, wantContract string, resolution *ReleaseResolution) (map[string]interface{}, []Key, error) {
+	tgt, candidates, err := fetchTarget(ctx, c, scope.ReleaseNamespace, ref)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -208,15 +243,15 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 	if err != nil {
 		return nil, nil, fmt.Errorf("connection '%s': invalid values: %w", tgt.key.String(), err)
 	}
-	// Effective secret and ITS namespace:
-	// - a consumer override lives in the CONSUMER (release) namespace
+	// Source secret and ITS namespace:
+	// - a consumer override lives in the CONSUMER namespace, where the pods run
 	// - a namespaced Connection secret lives in the Connection namespace
 	// - a ClusterConnection secret lives where its secretRef.namespace says
 	secretName := ""
 	secretNamespace := ""
 	if ref.secretOverride != "" {
 		secretName = ref.secretOverride
-		secretNamespace = releaseNamespace
+		secretNamespace = scope.ConsumerNamespace
 	} else if tgt.spec.SecretRef != nil {
 		secretName = tgt.spec.SecretRef.Name
 		if tgt.key.Namespace != "" {
@@ -228,6 +263,23 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 				return nil, nil, fmt.Errorf("clusterconnection '%s': secretRef.namespace is required (no namespace to resolve the Secret in)", tgt.key.Name)
 			}
 			secretNamespace = tgt.spec.SecretRef.Namespace
+		}
+		if secretNamespace != scope.ConsumerNamespace {
+			// A Pod only mounts Secrets of its own namespace: what the consumer
+			// gets is the LOCAL COPY the controller replicates for it, never the
+			// cross-namespace source, which would resolve and then fail at mount.
+			// 'local' is the namespace the WORKLOADS run in, which is the target
+			// namespace of the release, not the one holding the Release object.
+			localCopy := SecretCopy{
+				Connection:      tgt.key,
+				SourceName:      secretName,
+				SourceNamespace: secretNamespace,
+				LocalName:       SecretCopyName(tgt.key),
+				LocalNamespace:  scope.ConsumerNamespace,
+			}
+			resolution.addSecretCopy(localCopy)
+			secretName = localCopy.LocalName
+			secretNamespace = scope.ConsumerNamespace
 		}
 	}
 	object := map[string]interface{}{
@@ -248,8 +300,10 @@ func resolveRef(ctx context.Context, c client.Client, releaseNamespace string, r
 }
 
 // fetchTarget fetches the referenced Connection. Without an explicit
-// namespace, the lookup order is: Connection in the release namespace, then
-// ClusterConnection. Returns (nil, candidates, nil) if none is found.
+// namespace, the lookup order is: Connection in the namespace of the RELEASE
+// OBJECT (where its author declares things, whatever the target namespace of
+// the deployment), then ClusterConnection.
+// Returns (nil, candidates, nil) if none is found.
 func fetchTarget(ctx context.Context, c client.Client, releaseNamespace string, ref *refValue) (*target, []Key, error) {
 	namespace := ref.namespace
 	fallbackToCluster := false

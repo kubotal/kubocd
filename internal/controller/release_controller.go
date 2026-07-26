@@ -78,7 +78,15 @@ type releaseOperation struct {
 	helmReleaseNameByModuleName map[string]string
 	roles                       []string
 	dependencies                []string
+	// pendingSecretCopies lists the connection Secret copies postponed because
+	// their target namespace does not exist yet (see handleConnectionSecrets).
+	pendingSecretCopies []string
 }
+
+// connectionSecretRetryDelay paces the retry of a postponed Secret copy. The
+// namespace it waits for is created by the HelmRelease of this same release,
+// an event we have no watch on.
+const connectionSecretRetryDelay = 10 * time.Second
 
 // ReconcileError is a specialized error. Will allow to:
 // - Specify if error is recoverable or not (fatal)
@@ -129,6 +137,7 @@ func NewReconcileError(err error, fatal bool, eventReason string) ReconcileError
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=connections/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=clusterconnections,verbs=get;list;watch
 // +kubebuilder:rbac:groups=kubocd.kubotal.io,resources=contracts,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;delete
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -182,6 +191,10 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 		// anyway, but an explicit deletion is deterministic (and works in envtest,
 		// where the kube garbage collector does not run).
 		err := r.deleteExposedConnections(op)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		err = r.deleteConnectionSecretCopies(op)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -382,13 +395,18 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	// Note: resolution errors are NOT fatal, so they are retried with backoff:
 	// most of them (missing Contract, non-conforming values) can be fixed by
 	// cluster-side changes we have no watch on.
-	resolution, err := connections.ResolveForRelease(op.ctx, r.Client, release.Namespace, op.pckContainer, theContext, parameters)
+	// The scope carries the two namespaces at play: the one of the Release
+	// object, where its connections are looked up, and the target one, where
+	// the pods run and where a Secret copy must land to be mountable.
+	resolution, err := connections.ResolveForRelease(op.ctx, r.Client, connections.ScopeOf(release), op.pckContainer, theContext, parameters)
 	if err != nil {
 		return r.reportError(op, NewReconcileError(fmt.Errorf("error while resolving connections: %w", err), false, "Connections"), forceUpdate)
 	}
 	// Register interest even for missing targets: their creation will trigger a
 	// re-reconciliation of this release.
 	r.ConsumerStore.SetConsumed(req.NamespacedName, resolution.WatchKeys)
+	// Same for the source Secrets: a rotation must reach the local copies.
+	r.ConsumerStore.SetConsumedSecrets(req.NamespacedName, resolution.SecretSourceKeys())
 	missingConnections := strings.Join(resolution.Waiting, ",")
 	if missingConnections != op.release.Status.MissingConnections {
 		op.release.Status.MissingConnections = missingConnections
@@ -413,6 +431,14 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 			return result, nil
 		}
 		return ctrl.Result{RequeueAfter: time.Minute * 2}, nil
+	}
+	// ------------------------------------------------ Replicate the credentials of the consumed connections
+	// Everything is resolved here, so the desired set of copies is complete.
+	// The copies land in the TARGET namespace: a Pod only mounts Secrets of its
+	// own namespace.
+	reconcileError = r.handleConnectionSecrets(op, resolution)
+	if reconcileError != nil {
+		return r.reportError(op, reconcileError, forceUpdate)
 	}
 
 	// -------------------------------------------------------------------- Render all values
@@ -515,7 +541,18 @@ func (r *ReleaseReconciler) reconcile2(ctx context.Context, req ctrl.Request, lo
 	if reconcileError != nil {
 		return r.reportError(op, reconcileError, forceUpdate)
 	}
-	return r.updateStatus(op, phase, forceUpdate)
+	result, err := r.updateStatus(op, phase, forceUpdate)
+	if err != nil || len(op.pendingSecretCopies) == 0 {
+		return result, err
+	}
+	// A copy is waiting for its target namespace, which the HelmRelease spawned
+	// above creates. Nothing notifies us of that, hence the requeue.
+	r.Event(op.release, "Normal", "ConnectionSecretPostponed",
+		fmt.Sprintf("Waiting for namespace %q to copy the connection secret(s) %s", op.release.Spec.TargetNamespace, strings.Join(op.pendingSecretCopies, ",")))
+	if result.RequeueAfter == 0 || result.RequeueAfter > connectionSecretRetryDelay {
+		result.RequeueAfter = connectionSecretRetryDelay
+	}
+	return result, nil
 }
 
 func HandleParameters(release *kv1alpha1.Release, kcontext map[string]interface{}, configStore configstore.ConfigStore, pckContainer *kubopackage.PckContainer) (map[string]interface{}, error) {

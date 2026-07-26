@@ -11,8 +11,21 @@ Core
   - Connections and ClusterConnections are validated against their Contract at admission (webhook) and at resolution
     time. Contracts themselves are validated at admission (values and secret schemas).
   - ClusterConnection `secretRef` carries an explicit `namespace` (required there, forbidden on a namespaced
-    Connection). The resolved `secret.namespace` follows the owner of the secret: consumer namespace for a reference
-    override, Connection namespace for a namespaced Connection, and `secretRef.namespace` for a ClusterConnection.
+    Connection).
+  - The credentials of a connection are PROPAGATED in the namespace each consumer release deploys in
+    (`spec.targetNamespace`, defaulted to the namespace of the Release object): a Pod only mounts Secrets of its own
+    namespace. The resolved `secret.name` is the name of that local copy (`kubocd-conn-<connection>-<digest>`), and
+    `secret.namespace` is that same namespace. The copy is kept alive by its consumer releases (deleted with the last of
+    them, wherever they are declared), and follows the rotations of the source Secret.
+  - Connections and ClusterConnections now have a controller. It checks that the referenced Secret exists and carries
+    the keys declared by the Contract (`SecretValid` condition, which gates consumption), and probes the endpoint when
+    the values carry a `host` and a `port` (`Reachable` condition and `status.lastProbeTime`, purely informative: an
+    unreachable service does not put its consumers on hold).
+  - Readiness of a connection is now an explicit AND over its gating conditions, each blocking only when it is present
+    and not `True`.
+
+- Generated HelmReleases carry an explicit CRD policy (`install.crds: Create`, `upgrade.crds: CreateReplace`). The Flux
+  default on upgrade being `Skip`, no chart deployed by KuboCD used to see its CRDs updated.
 
 - Empty entries are pruned from generated values object.
 
@@ -37,6 +50,36 @@ Core
 CLI:
 
 - On render command, the targetNamespace was not properly set in resulting 'manifests'. Fixed
+
+Helm (`kubocd-crds`)
+
+- The CRDs move out of `kubocd-ctrl/crds/` into a chart of their own, `kubocd-crds`, where they are regular templates.
+  Helm only applies a `crds/` directory on the first install: a new CRD (here `contracts`, `connections`,
+  `clusterconnections`) was never delivered by an upgrade, and the controller crashlooped on the missing kind. They
+  could not simply become templates of `kubocd-ctrl`, which also carries resources of these kinds (`Config`,
+  `Context`): Helm maps every object of a release before applying any of them, and the install fails with
+  `no matches for kind "Config"`.
+
+  Install and upgrade order becomes:
+
+  ```
+  helm upgrade --install kubocd-crds oci://<registry>/charts/kubocd-crds -n kubocd
+  helm upgrade --install kubocd oci://<registry>/charts/kubocd-ctrl -n kubocd
+  ```
+
+  The CRDs carry `helm.sh/resource-policy: keep`: uninstalling `kubocd-crds` leaves them (and every Release of the
+  cluster) in place.
+
+  MIGRATION of an existing installation: the CRDs created by the previous `crds/` directory belong to nobody, and Helm
+  refuses to import them. Hand them over to the new release once, before the first `helm install kubocd-crds`:
+
+  ```
+  for crd in releases contexts configs contracts connections clusterconnections; do
+    kubectl label crd $crd.kubocd.kubotal.io app.kubernetes.io/managed-by=Helm --overwrite
+    kubectl annotate crd $crd.kubocd.kubotal.io meta.helm.sh/release-name=kubocd-crds \
+      meta.helm.sh/release-namespace=kubocd --overwrite
+  done
+  ```
 
 # v0.3.0
 

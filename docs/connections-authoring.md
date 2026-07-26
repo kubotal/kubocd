@@ -113,10 +113,28 @@ In your templates, the reference is the RESOLVED object:
 ```
 {{ .Parameters.db.values.host }}      # values from the Connection, validated
 {{ .Parameters.db.secret.name }}      # effective secret (override wins)
-{{ .Parameters.db.secret.namespace }} # consumer ns for an override,
-                                      # connection ns otherwise
+{{ .Parameters.db.secret.namespace }} # ALWAYS the namespace your pods run in
 {{ .Parameters.db.name }} / .namespace / .contract
 ```
+
+`secret.namespace` is always the namespace the workload is deployed in (`spec.targetNamespace` of the release, which
+defaults to the namespace of the Release object), because a Pod cannot mount a Secret from another one. When the
+credentials live elsewhere (a Connection of another namespace, a ClusterConnection, or simply a release deploying
+outside of its own namespace), the controller COPIES the source Secret into that target namespace and hands you the
+copy: `secret.name` is then `kubocd-conn-<connection>-<digest>`, a derived name, stable across reconciles. The copy
+belongs to the consumer releases (deleted with the last of them) and follows the rotations of the source. Mount
+`secret.name` as you would any local Secret, and never assume it is named like the source.
+
+Two namespaces are at play, and only the first one is the release namespace:
+
+- the Connection itself is looked up next to the RELEASE OBJECT (`metadata.namespace`), then as a ClusterConnection.
+  This is where the deployer declares the wiring, whatever the target namespace.
+- the Secret copy lands in the TARGET namespace, with the pods that mount it. It follows a change of
+  `spec.targetNamespace`, and is removed from the namespace being left.
+
+With `createNamespace: true`, that target namespace is created by the helm install itself, so it does not exist when
+the copy is first attempted: the copy is simply postponed, and lands shortly after the namespace. A pod scheduled in
+between reports `CreateContainerConfigError` until then.
 
 Notes:
 
@@ -182,8 +200,20 @@ For hand-written connections: a namespaced Connection secret always lives in the
   30s safety requeue.
 - Changing a consumed Connection re-reconciles its consumers (values change propagates to the rendered modules).
 - Creating or fixing a Contract also re-triggers releases (Contract watch).
+- Rotating the source Secret of a connection re-reconciles its consumers too, which refresh their local copy.
 
-Autonomous Connections (hand-written) show an EMPTY Ready column: no conditions at all means ready, by convention.
+A connection is consumable when EVERY gating condition it carries holds:
+
+- `Ready`: readiness of the producer release, on Connections published by an `exposes` stanza only.
+- `SecretValid`: the Secret of `secretRef` exists and carries the keys the Contract declares required. Written on every
+  connection, hand-written ones included: registering a provider whose credentials are absent gates it instead of
+  breaking the consumer pods at mount time.
+
+`Reachable` (result of a TCP probe of `host`/`port`, with `status.lastProbeTime`) is INFORMATIVE: an endpoint down for
+a minute must not put every consumer release back on hold. Connections whose values carry no `host`/`port` are not
+probed and show an empty column.
+
+An autonomous Connection which no controller has reached yet carries no condition at all, and is ready by convention.
 
 ## Pitfalls checklist
 
