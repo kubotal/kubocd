@@ -1,0 +1,14 @@
+# Helm flavor of the CRD kustomization: the very same CRDs, plus the annotation
+# which keeps them in place when the chart is uninstalled.
+#
+# They are packaged as TEMPLATES of the kubocd-crds chart, and not in a 'crds/'
+# directory, because Helm only applies that directory on the FIRST install: a
+# chart shipping its CRDs there can never deliver a new one, and the controller
+# crashloops on the missing kind at the first upgrade.
+# Being templates, they would be deleted by 'helm uninstall' (which would take
+# every Release of the cluster with them): 'resource-policy: keep' restores the
+# safety the crds/ directory gave for free.
+resources:
+  - ../crd
+commonAnnotations:
+  helm.sh/resource-policy: keep

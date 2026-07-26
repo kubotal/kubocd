@@ -156,6 +156,16 @@ func PopulateHelmRelease(
 		"dependsOn":       dependsOn,
 		"timeout":         &moduleRendered.Timeout,
 		"interval":        &moduleRendered.Interval,
+		// CRD policy, set explicitly because the Flux default on upgrade is
+		// 'Skip': a chart shipping CRDs would install them once and then never
+		// see them updated again, and its new resources would be rejected by
+		// the API server.
+		"install": map[string]interface{}{
+			"crds": "Create",
+		},
+		"upgrade": map[string]interface{}{
+			"crds": "CreateReplace",
+		},
 	}
 
 	// --------------- Apply DefaultOnFailureStrategy if any
