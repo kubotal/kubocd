@@ -1,0 +1,71 @@
+name: publish-fork
+
+# Publish the controller image and its charts from this fork.
+#
+# The upstream workflow only fires on main and pushes to whatever `vars.REGISTRY`
+# names, which is the upstream registry. A fork carrying work that is not merged
+# yet needs its own artefacts, under its own namespace, or the only way to run
+# that work is to build it on the target node by hand -- which is exactly what a
+# published branch is supposed to replace.
+#
+# Everything is delegated to the Makefile targets, so this workflow never
+# duplicates the build: `docker-buildx` for the multi-arch image, `chart-crds`
+# and `chart-ctrl` for the two charts the controller needs.
+
+on:
+  push:
+    branches:
+      - "feat/**"
+      - "fix/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: vars
+        run: |
+          # Every publication gets its own tag: the run number rules out a
+          # collision on a re-run or on two builds of the same commit, and the
+          # commit keeps the artefact traceable back to the source.
+          BASE=$(grep -m1 '^APP_VERSION' Makefile | sed 's/.*:= *//')
+          echo "version=${BASE%-snapshot}-dev.${{ github.run_number }}.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          # The namespace follows the GitHub owner, so a fork publishes under its
+          # own organisation instead of failing against the upstream one.
+          echo "registry=quay.io/${GITHUB_REPOSITORY_OWNER@L}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: azure/setup-helm@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
+
+      - name: Publish the image and the charts
+        env:
+          REGISTRY: ${{ steps.vars.outputs.registry }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_ROBOT_TOKEN: ${{ secrets.REGISTRY_ROBOT_TOKEN }}
+        run: |
+          echo "$REGISTRY_ROBOT_TOKEN" | helm registry login quay.io -u "$REGISTRY_USERNAME" --password-stdin
+          # The image tag and the chart version are the same string on purpose:
+          # the chart records the image repository it expects, so a pair that
+          # drifts publishes a chart asking for an image nobody built.
+          make docker-buildx chart-crds chart-ctrl \
+            REGISTRY="$REGISTRY" APP_VERSION="$VERSION" HELM_VERSION="$VERSION"
+          echo "published $REGISTRY/exec/kubocd:$VERSION"
+          echo "published oci://$REGISTRY/charts/kubocd-crds:$VERSION"
+          echo "published oci://$REGISTRY/charts/kubocd-ctrl:$VERSION"
